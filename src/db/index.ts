@@ -38,6 +38,18 @@ export const pool =
     max: Number(process.env.DATABASE_POOL_MAX ?? 10),
   });
 
+/**
+ * node-pg requires an error listener on a pool: when a pooled client sits idle
+ * and the database drops the connection it emits `error` instead of surfacing it
+ * through the query promise. Without a listener that becomes an unhandled
+ * `error` event, which kills the process mid-serve. Swallowing it here means a
+ * dropped idle connection costs at most one failed query — the pool discards
+ * that client and opens a fresh one for the next request.
+ */
+pool.on("error", (err) => {
+  console.warn("[ossz] idle database client error:", err?.message ?? String(err));
+});
+
 if (process.env.NODE_ENV !== "production") {
   globalForDb.__arenaNextJsPostgresqlPool = pool;
 }

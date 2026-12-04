@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { LoginForm } from "@/components/auth-forms";
+import { CookieNotice } from "@/components/cookie-notice";
 
 export const metadata: Metadata = { title: "Sign in" };
 
@@ -21,6 +22,7 @@ export default async function LoginPage({
       <div className="mt-8">
         <LoginForm next={next} />
       </div>
+      <CookieNotice />
       <div className="mt-6 rounded-sm border border-line bg-accent-soft/40 p-4 text-xs text-ink-soft">
         <p className="font-medium">Back office</p>
         <p className="mt-1">admin / admin · full access</p>

@@ -186,10 +186,21 @@ export async function loginAction(_prev: ActionState, formData: FormData): Promi
     return { ok: false, message: "Those details did not match our records." };
   }
   await mergeGuestCart(user.id);
-  await createSession(user.id);
+  const token = await createSession(user.id);
   const target =
     next || (user.role === "customer" ? "/account" : "/admin");
-  redirect(target);
+  redirect(withToken(target, token));
+}
+
+/**
+ * Hands the signed session back in the URL so sign-in still works where cookies
+ * are refused (the embedded preview frame). `SessionBridge` picks it up, keeps
+ * it for the tab and scrubs it from the address bar immediately.
+ */
+function withToken(target: string, token: string): string {
+  const [path, hash] = target.split("#");
+  const sep = path.includes("?") ? "&" : "?";
+  return `${path}${sep}st=${encodeURIComponent(token)}${hash ? `#${hash}` : ""}`;
 }
 
 export async function logoutAction() {

@@ -8,6 +8,7 @@ import { ConciergeMount } from "@/components/concierge-mount";
 import { PageBack } from "@/components/page-back";
 import { BackSlot } from "@/components/back-slot";
 import { Analytics } from "@/components/analytics";
+import { SessionBridge } from "@/components/session-bridge";
 import dynamic from "next/dynamic";
 
 // Registers the service worker and offers install — no first-paint value.
@@ -75,6 +76,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         <main id="main">{children}</main>
         <SiteFooter />
         <ConciergeMount />
+        <SessionBridge />
         <PwaProvider locale={locale} />
         <Analytics />
       </body>

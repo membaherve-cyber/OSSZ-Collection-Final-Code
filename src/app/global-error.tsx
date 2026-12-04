@@ -1,10 +1,16 @@
 "use client";
 
+import { useEffect } from "react";
+
 /**
  * Last-resort boundary. If anything throws while rendering the root layout the
  * browser would otherwise show a blank page, which is indistinguishable from
  * "the site is down". This at least tells the visitor what happened and offers
  * a way out.
+ *
+ * As with the page-level boundary, the usual cause is a client still holding the
+ * previous build after a deploy, so we reload once automatically before showing
+ * anything. A per-tab timestamp caps that at one attempt every 20 seconds.
  */
 export default function GlobalError({
   error,
@@ -13,6 +19,21 @@ export default function GlobalError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  useEffect(() => {
+    const KEY = "ossz-error-recovered-at";
+    const RETRY_WINDOW_MS = 20_000;
+
+    try {
+      const last = Number(window.sessionStorage.getItem(KEY) ?? 0);
+      if (Number.isFinite(last) && Date.now() - last < RETRY_WINDOW_MS) return;
+      window.sessionStorage.setItem(KEY, String(Date.now()));
+    } catch {
+      // Storage unavailable — recover anyway.
+    }
+
+    window.location.reload();
+  }, []);
+
   return (
     <html lang="en">
       <body

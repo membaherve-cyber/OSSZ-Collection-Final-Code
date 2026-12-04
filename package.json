@@ -9,16 +9,26 @@
     "typecheck": "tsc --noEmit",
     "db:push": "drizzle-kit push --config=drizzle.config.ts",
     "db:setup": "node scripts/db-setup.mjs",
-    "prebuild": "node scripts/ensure-upload-dirs.mjs && node scripts/restore-catalogue-images.mjs",
+    "prebuild": "node -e \"require('fs').rmSync('.next',{recursive:true,force:true})\" && node scripts/ensure-upload-dirs.mjs && node scripts/restore-catalogue-images.mjs",
     "predev": "node scripts/ensure-upload-dirs.mjs"
   },
   "dependencies": {
+    "@radix-ui/react-dialog": "^1.3.1",
+    "@radix-ui/react-label": "^2.1.17",
+    "@radix-ui/react-separator": "^1.2.0",
+    "@radix-ui/react-slot": "^1.5.0",
+    "@radix-ui/react-tooltip": "^1.4.1",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
     "dotenv": "17.3.1",
     "drizzle-orm": "0.45.2",
+    "lucide-react": "^1.87.0",
     "next": "16.2.6",
     "pg": "8.20.0",
+    "playwright-core": "^1.65.2",
     "react": "19.2.6",
-    "react-dom": "19.2.6"
+    "react-dom": "19.2.6",
+    "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "4.1.17",

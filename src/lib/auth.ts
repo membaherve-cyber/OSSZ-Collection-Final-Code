@@ -1,6 +1,6 @@
 import { cache } from "react";
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { users } from "@/db/schema";
@@ -12,16 +12,30 @@ const GUEST_COOKIE = "ossz_guest";
  * survive restarts and are not forgeable. In production we insist on a real
  * secret; locally we fall back to a fixed dev value for convenience.
  */
-const SECRET =
-  process.env.SESSION_SECRET ||
-  (process.env.NODE_ENV === "production"
-    ? (() => {
-        console.warn(
-          "[ossz] SESSION_SECRET is not set — set it in your host's environment variables. Falling back to an insecure default.",
-        );
-        return "ossz-collections-douala-INSECURE-set-SESSION_SECRET";
-      })()
-    : "ossz-collections-douala-dev-secret");
+const SECRET = ((): string => {
+  const provided = process.env.SESSION_SECRET;
+  if (provided) return provided;
+
+  // Outside production a fixed value keeps the dev server usable across restarts.
+  if (process.env.NODE_ENV !== "production") {
+    return "ossz-collections-douala-dev-secret";
+  }
+
+  /**
+   * Never fall back to a known constant in production. A hard-coded signing key
+   * is published with the source, which would let anyone mint a valid
+   * `ossz_session` cookie for any user id — including administrators.
+   *
+   * A per-process random key keeps sessions unforgeable even when the operator
+   * forgets the variable. The trade-off is deliberate and safe: existing
+   * sessions are invalidated on restart rather than left forgeable.
+   */
+  console.warn(
+    "[ossz] SESSION_SECRET is not set — sessions cannot survive a restart. " +
+      "Set it in your host's environment variables (openssl rand -hex 32).",
+  );
+  return randomBytes(32).toString("hex");
+})();
 
 export type Role = "customer" | "uploader" | "staff" | "admin";
 
@@ -43,14 +57,47 @@ export type SessionUser = {
  * cookie simply never came back.
  *
  * `SameSite=none` fixes that, but browsers only accept it together with
- * `Secure`, which in turn requires HTTPS. Plain-HTTP localhost therefore keeps
- * `lax`, which is correct there anyway (no iframe, no HTTPS).
+ * `Secure`, which in turn requires HTTPS. That makes the two attributes
+ * inseparable: emitting `Secure` on a plain-HTTP origin means the browser
+ * silently discards the cookie and sign-in can never stick. Plain-HTTP
+ * localhost therefore keeps `lax`, which is correct there anyway (no iframe, no
+ * HTTPS).
+ *
+ * Both decisions are taken from what the request actually carries rather than
+ * from a fixed default, so the same deployment signs visitors in whether it is
+ * reached over HTTPS in an embed or over plain HTTP directly:
+ *
+ *   • `x-forwarded-proto` / `Origin` tell us whether the browser will honour a
+ *     `Secure` cookie at all.
+ *   • `Sec-Fetch-Site: cross-site` is the browser's own word for "this request
+ *     came from another origin", which is the only case that needs
+ *     `SameSite=none`.
  */
-function cookieFlags() {
-  const crossSite = process.env.COOKIE_CROSS_SITE !== "0";
-  return crossSite
-    ? { sameSite: "none" as const, secure: true }
-    : { sameSite: "lax" as const, secure: process.env.NODE_ENV === "production" };
+function requestCookieContext(headersList: Headers): { secure: boolean; crossSite: boolean } {
+  const proto = (headersList.get("x-forwarded-proto") ?? "").split(",")[0].trim();
+  const origin = headersList.get("origin") ?? "";
+  const secure = proto === "https" || origin.startsWith("https://");
+  const crossSite = headersList.get("sec-fetch-site") === "cross-site";
+  return { secure, crossSite };
+}
+
+function cookieFlags(ctx: { secure: boolean; crossSite: boolean }) {
+  const forced = process.env.COOKIE_CROSS_SITE;
+  const crossSite = forced === "0" ? false : forced === "1" ? true : ctx.crossSite;
+
+  // `SameSite=none` is only accepted alongside `Secure`; without a secure
+  // origin the browser would drop the cookie entirely, so fall back to `lax`.
+  //
+  // `Partitioned` (CHIPS) is what actually makes sign-in survive the embedded
+  // preview frame. Browsers now block *third-party* cookies outright, and
+  // `SameSite=none` alone does not exempt a cookie from that policy — it is
+  // still refused. A partitioned cookie is stored in a jar scoped to the
+  // top-level site, which is allowed even when third-party cookies are blocked,
+  // so the session comes back on the very next request inside the frame.
+  if (crossSite && ctx.secure) {
+    return { sameSite: "none" as const, secure: true as const, partitioned: true as const };
+  }
+  return { sameSite: "lax" as const, secure: ctx.secure };
 }
 
 export function hashPassword(password: string): string {
@@ -72,16 +119,32 @@ function sign(value: string): string {
   return createHmac("sha256", SECRET).update(value).digest("hex").slice(0, 32);
 }
 
-export async function createSession(userId: number) {
+/**
+ * Request header used to carry the session token when a cookie cannot — see
+ * `src/middleware.ts`. Same value, same signature, same verification.
+ */
+const SESSION_HEADER = "x-ossz-session";
+
+/** The signed session value, usable as either a cookie or a URL token. */
+export function createSessionToken(userId: number): string {
   const payload = String(userId);
-  const token = `${payload}.${sign(payload)}`;
+  return `${payload}.${sign(payload)}`;
+}
+
+export async function createSession(userId: number) {
+  const token = createSessionToken(userId);
   const jar = await cookies();
+  const ctx = requestCookieContext(await headers());
   jar.set(SESSION_COOKIE, token, {
     httpOnly: true,
     path: "/",
     maxAge: 60 * 60 * 24 * 30,
-    ...cookieFlags(),
+    ...cookieFlags(ctx),
   });
+
+  // Returned so a caller can hand the session back another way when the cookie
+  // is destined to be refused (embedded third-party frame).
+  return token;
 }
 
 export async function destroySession() {
@@ -95,7 +158,7 @@ export async function destroySession() {
  */
 export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
   const jar = await cookies();
-  const raw = jar.get(SESSION_COOKIE)?.value;
+  const raw = jar.get(SESSION_COOKIE)?.value ?? (await headers()).get(SESSION_HEADER);
   if (!raw) return null;
   const [payload, signature] = raw.split(".");
   if (!payload || !signature || sign(payload) !== signature) return null;
@@ -142,11 +205,12 @@ export async function getGuestId(): Promise<string> {
   const existing = jar.get(GUEST_COOKIE)?.value;
   if (existing) return existing;
   const fresh = randomBytes(12).toString("hex");
+  const ctx = requestCookieContext(await headers());
   jar.set(GUEST_COOKIE, fresh, {
     httpOnly: true,
     path: "/",
     maxAge: 60 * 60 * 24 * 90,
-    ...cookieFlags(),
+    ...cookieFlags(ctx),
   });
   return fresh;
 }
