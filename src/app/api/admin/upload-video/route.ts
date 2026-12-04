@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { getCurrentUser, canManageCatalogue } from "@/lib/auth";
+import { detectImageType, detectVideoType } from "@/lib/file-validation";
 import { saveUpload } from "@/lib/media-storage";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 const MAX_VIDEO_MB = 120;
@@ -68,8 +70,11 @@ async function probeDurationSeconds(file: string): Promise<number | null> {
  */
 export async function POST(request: Request) {
   const user = await getCurrentUser();
-  if (!user || !canManageCatalogue(user.role)) {
+  if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!canManageCatalogue(user.role)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   let form: FormData;
@@ -99,16 +104,32 @@ export async function POST(request: Request) {
 
   const buffer = Buffer.from(await file.arrayBuffer());
 
-  // ---------- images: store as-is (Next/Image handles optimisation) ----------
+  // ---------- images: verify magic bytes (blocks SVG/HTML/JS uploads) ----------
   if (!isVideo) {
-    const stored = await saveUpload("images", file.name, buffer);
+    const detectedImage = detectImageType(buffer);
+    if (!detectedImage) {
+      return NextResponse.json(
+        { error: "Unsupported image format. Please upload JPG, PNG, WebP, GIF, or AVIF." },
+        { status: 400 },
+      );
+    }
+    const baseName = path.basename(file.name, path.extname(file.name)) || "lookbook";
+    const stored = await saveUpload("images", `${baseName}${detectedImage.ext}`, buffer);
     return NextResponse.json({ url: stored.url, mediaType: "image", optimized: false });
   }
 
-  // ---------- videos: transcode + poster via ffmpeg when available ----------
+  // ---------- videos: verify container signature before spawning ffmpeg ----------
+  const detectedVideo = detectVideoType(buffer);
+  if (!detectedVideo) {
+    return NextResponse.json(
+      { error: "Unsupported video format. Please upload MP4, MOV, WebM, MKV, or AVI." },
+      { status: 400 },
+    );
+  }
+
   const workDir = await mkdtemp(path.join(tmpdir(), "ossz-video-"));
   try {
-    const inputPath = path.join(workDir, `input${path.extname(file.name) || ".mp4"}`);
+    const inputPath = path.join(workDir, `input${detectedVideo.ext}`);
     await writeFile(inputPath, buffer);
 
     let optimized = false;
@@ -150,8 +171,9 @@ export async function POST(request: Request) {
     }
 
     if (!optimized) {
-      // No ffmpeg: keep the original so uploads still work everywhere.
-      const stored = await saveUpload("videos", file.name, buffer);
+      // No ffmpeg: keep the original with its verified canonical extension.
+      const baseName = path.basename(file.name, path.extname(file.name)) || "lookbook";
+      const stored = await saveUpload("videos", `${baseName}${detectedVideo.ext}`, buffer);
       videoUrl = stored.url;
     }
 

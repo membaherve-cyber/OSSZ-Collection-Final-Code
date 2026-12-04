@@ -1,8 +1,8 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
 import { t, type Locale } from "@/lib/i18n";
+import { appendSessionParam, getFallbackSession } from "@/lib/session-bridge";
 
 /**
  * Global "go back" control.
@@ -45,19 +45,18 @@ export function BackButton({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const [canGoBack, setCanGoBack] = useState(false);
-
-  useEffect(() => {
-    // history.length > 1 means this tab has somewhere of its own to return to.
-    setCanGoBack(typeof window !== "undefined" && window.history.length > 1);
-  }, [pathname]);
-
   function goBack() {
-    if (canGoBack) {
+    const fallbackTok = getFallbackSession();
+    const parent = parentOf(pathname);
+    if (fallbackTok && /^\/(admin|account)(\/|$)/.test(parent)) {
+      window.location.assign(appendSessionParam(parent, fallbackTok));
+      return;
+    }
+    if (typeof window !== "undefined" && window.history.length > 1) {
       router.back();
       return;
     }
-    router.push(parentOf(pathname));
+    router.push(parent);
   }
 
   return (

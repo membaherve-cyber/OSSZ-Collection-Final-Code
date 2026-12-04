@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState, useState } from "react";
 import { bookAppointmentAction, type ActionState } from "@/lib/actions";
 
@@ -28,9 +29,9 @@ export function AppointmentForm({ takenSlots }: { takenSlots: string[] }) {
         <p className="mt-4 text-xs text-muted">
           A confirmation has been sent to your contact. Our team will review and confirm shortly.
         </p>
-        <a href="/" className="btn btn-secondary mt-6 inline-block">
+        <Link href="/" className="btn btn-secondary mt-6 inline-block">
           Back to home
-        </a>
+        </Link>
       </div>
     );
   }

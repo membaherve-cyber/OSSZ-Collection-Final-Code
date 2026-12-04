@@ -2,10 +2,20 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { contactMessages } from "@/db/schema";
 import { eq } from "drizzle-orm";
-import { sendEmail } from "@/lib/notify";
-import { queueWhatsApp } from "@/lib/notify";
+import { sendEmail, queueWhatsApp } from "@/lib/notify";
+import { canFulfilOrders, getCurrentUser } from "@/lib/auth";
+
+export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ ok: false, error: "Authentication required" }, { status: 401 });
+  }
+  if (!canFulfilOrders(user.role)) {
+    return NextResponse.json({ ok: false, error: "Forbidden" }, { status: 403 });
+  }
+
   const formData = await req.formData();
   const messageId = Number(formData.get("messageId") ?? "0");
   const reply = String(formData.get("reply") ?? "").trim();

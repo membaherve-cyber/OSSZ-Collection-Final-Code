@@ -2,14 +2,17 @@ import { desc, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { orders } from "@/db/schema";
 import { getCurrentUser, isAdmin } from "@/lib/auth";
+import { csvCell } from "@/lib/file-validation";
 
 export const dynamic = "force-dynamic";
 
 function csv(rows: Array<Record<string, string | number>>): string {
   if (rows.length === 0) return "";
   const headers = Object.keys(rows[0]);
-  const escape = (value: string | number) => `"${String(value).replace(/"/g, '""')}"`;
-  return [headers.join(","), ...rows.map((row) => headers.map((h) => escape(row[h])).join(","))].join("\n");
+  return [
+    headers.map((h) => csvCell(h)).join(","),
+    ...rows.map((row) => headers.map((h) => csvCell(row[h])).join(",")),
+  ].join("\n");
 }
 
 export async function GET(request: Request) {
@@ -39,6 +42,8 @@ export async function GET(request: Request) {
       headers: {
         "content-type": "text/csv; charset=utf-8",
         "content-disposition": 'attachment; filename="ossz-sales-summary.csv"',
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
       },
     });
   }
@@ -64,6 +69,8 @@ export async function GET(request: Request) {
     headers: {
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": 'attachment; filename="ossz-orders.csv"',
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
     },
   });
 }

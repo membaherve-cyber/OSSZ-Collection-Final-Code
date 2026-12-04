@@ -14,7 +14,9 @@ export const dynamic = "force-dynamic";
 export default async function AdminOrderDetail({ params }: { params: Promise<{ id: string }> }) {
   await guardPage("orders");
   const { id } = await params;
-  const order = (await db.select().from(orders).where(eq(orders.id, Number(id))).limit(1))[0];
+  const numId = Number(id);
+  if (!Number.isInteger(numId) || numId <= 0) notFound();
+  const order = (await db.select().from(orders).where(eq(orders.id, numId)).limit(1))[0];
   if (!order) notFound();
   const items = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id));
   const ship = (order.shippingSnapshot ?? {}) as Record<string, string>;

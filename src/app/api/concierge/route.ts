@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { aiConversations } from "@/db/schema";
 import { getCurrentUser, getGuestId, type SessionUser } from "@/lib/auth";
 import { buildSystemPrompt, fallbackReply, deriveState } from "@/lib/concierge-tools";
+import { checkRateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,17 +12,8 @@ export const dynamic = "force-dynamic";
 type ChatMessage = { role: "user" | "assistant"; content: string };
 type Outcome = { reply: string; escalated: boolean };
 
-const buckets = new Map<string, { count: number; reset: number }>();
-
 function rateLimited(key: string): boolean {
-  const now = Date.now();
-  const bucket = buckets.get(key);
-  if (!bucket || now > bucket.reset) {
-    buckets.set(key, { count: 1, reset: now + 60_000 });
-    return false;
-  }
-  bucket.count += 1;
-  return bucket.count > 20;
+  return !checkRateLimit("concierge", key, 20, 60_000).allowed;
 }
 
 /**
@@ -66,10 +58,13 @@ async function callGemini(system: string, history: ChatMessage[]): Promise<Outco
 
   const jobs = attempts.map(({ key, model }) =>
     fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          "x-goog-api-key": key,
+        },
         body: JSON.stringify({
           contents,
           generationConfig: {

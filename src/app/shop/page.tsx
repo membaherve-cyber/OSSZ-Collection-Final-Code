@@ -25,6 +25,7 @@ function one(params: SearchParams, key: string): string | undefined {
 function buildHref(params: SearchParams, patch: Record<string, string | undefined>): string {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
+    if (key === "_os") continue;
     const v = Array.isArray(value) ? value[0] : value;
     if (v) search.set(key, v);
   }

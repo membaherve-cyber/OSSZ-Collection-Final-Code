@@ -13,7 +13,9 @@ export const dynamic = "force-dynamic";
 export default async function EditProduct({ params }: { params: Promise<{ id: string }> }) {
   await guardPage("catalogue");
   const { id } = await params;
-  const product = (await db.select().from(products).where(eq(products.id, Number(id))).limit(1))[0];
+  const numId = Number(id);
+  if (!Number.isInteger(numId) || numId <= 0) notFound();
+  const product = (await db.select().from(products).where(eq(products.id, numId)).limit(1))[0];
   if (!product) notFound();
   const [cats, cols, images, variants] = await Promise.all([
     db.select().from(categories).orderBy(asc(categories.sortOrder)),

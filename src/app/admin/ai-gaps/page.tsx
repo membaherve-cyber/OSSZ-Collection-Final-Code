@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
-import { desc, eq, sql } from "drizzle-orm";
+import { desc } from "drizzle-orm";
 import { db } from "@/db";
 import { aiGaps } from "@/db/schema";
-import { getCurrentUser } from "@/lib/auth";
-import { redirect } from "next/navigation";
+import { guardPage } from "@/lib/guard";
 
+export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "AI Gaps — Admin" };
 
 export default async function AdminAiGapsPage({
@@ -12,11 +12,8 @@ export default async function AdminAiGapsPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  await guardPage("orders");
   const params = await searchParams;
-  const session = await getCurrentUser();
-  if (!session || (session.role !== "admin" && session.role !== "staff")) {
-    redirect("/admin");
-  }
 
   const gapIdParam =
     typeof params.gapId === "string" ? params.gapId : params.gapId?.[0] ?? undefined;

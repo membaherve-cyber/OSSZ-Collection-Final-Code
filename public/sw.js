@@ -10,7 +10,7 @@
  * optimised images are cached, plus the offline page as a fallback. Those are
  * immutable, so they can never go stale in a harmful way.
  */
-const VERSION = "ossz-v5";
+const VERSION = "ossz-v8";
 const STATIC_CACHE = `${VERSION}-static`;
 const IMAGE_CACHE = `${VERSION}-images`;
 const OFFLINE_URL = "/offline";

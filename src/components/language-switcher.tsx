@@ -15,7 +15,7 @@ export function LanguageSwitcher({ locale }: { locale: Locale }) {
     const secure = window.location.protocol === "https:";
     document.cookie =
       `${LOCALE_COOKIE}=${next}; path=/; max-age=${60 * 60 * 24 * 365}; ` +
-      (secure ? "samesite=none; secure" : "samesite=lax");
+      (secure ? "samesite=none; secure; partitioned" : "samesite=lax");
     // Update <html lang> immediately so assistive tech follows the switch,
     // then re-render the tree from the server in the new language.
     document.documentElement.lang = next;

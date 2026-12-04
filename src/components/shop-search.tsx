@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 /**
@@ -24,13 +24,16 @@ export function ShopSearch({
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [value, setValue] = useState(initialQ ?? "");
+  const urlQ = searchParams.get("q") ?? "";
+  const [prevUrlQ, setPrevUrlQ] = useState(initialQ ?? urlQ);
+  const [value, setValue] = useState(initialQ ?? urlQ);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Keep the input in sync when the URL changes (e.g. clear link).
-  useEffect(() => {
-    setValue(searchParams.get("q") ?? "");
-  }, [searchParams]);
+  // Keep the input in sync when the URL query changes (e.g. clear link).
+  if (urlQ !== prevUrlQ) {
+    setPrevUrlQ(urlQ);
+    setValue(urlQ);
+  }
 
   function submit(e: React.FormEvent) {
     e.preventDefault();

@@ -57,6 +57,38 @@ export async function bootstrap(): Promise<void> {
       }
     }
 
+    // 1b. Reconcile columns/tables added after the original schema.sql dump so
+    // already-initialized databases stay aligned with src/db/schema.ts.
+    try {
+      await pool.query(`
+        ALTER TABLE public.lookbook_items
+          ADD COLUMN IF NOT EXISTS media_type text NOT NULL DEFAULT 'image',
+          ADD COLUMN IF NOT EXISTS video_url text,
+          ADD COLUMN IF NOT EXISTS poster_url text,
+          ADD COLUMN IF NOT EXISTS duration_seconds integer;
+        ALTER TABLE public.orders
+          ADD COLUMN IF NOT EXISTS payment_proof_url text;
+        CREATE TABLE IF NOT EXISTS public.ai_gaps (
+          id serial PRIMARY KEY,
+          session_id text NOT NULL DEFAULT '',
+          question text NOT NULL,
+          locale text NOT NULL DEFAULT 'en',
+          detected_intent text NOT NULL DEFAULT '',
+          search_performed text NOT NULL DEFAULT '',
+          search_result text NOT NULL DEFAULT '',
+          reason text NOT NULL DEFAULT '',
+          resolved_answer text NOT NULL DEFAULT '',
+          resolved_by integer REFERENCES public.users(id) ON DELETE SET NULL,
+          status text NOT NULL DEFAULT 'open',
+          created_at timestamp with time zone NOT NULL DEFAULT now(),
+          updated_at timestamp with time zone NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS ai_gaps_session_idx ON public.ai_gaps USING btree (session_id);
+      `);
+    } catch (error) {
+      console.warn(`[ossz] schema sync skipped: ${(error as Error).message.slice(0, 200)}`);
+    }
+
     if (hasProducts) return; // already populated — nothing to do
 
     // 2. Seed. Each script is idempotent and self-contained.

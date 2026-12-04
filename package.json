@@ -13,12 +13,23 @@
     "predev": "node scripts/ensure-upload-dirs.mjs"
   },
   "dependencies": {
+    "@radix-ui/react-dialog": "^1.3.1",
+    "@radix-ui/react-label": "^2.1.17",
+    "@radix-ui/react-separator": "^1.2.0",
+    "@radix-ui/react-slot": "^1.5.0",
+    "@radix-ui/react-tooltip": "^1.4.1",
+    "axe-core": "^4.14.1",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
     "dotenv": "17.3.1",
     "drizzle-orm": "0.45.2",
-    "next": "16.2.6",
+    "lucide-react": "^1.87.0",
+    "next": "^16.5.0",
     "pg": "8.20.0",
+    "playwright-core": "^1.65.2",
     "react": "19.2.6",
-    "react-dom": "19.2.6"
+    "react-dom": "19.2.6",
+    "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "4.1.17",
@@ -28,8 +39,8 @@
     "@types/react-dom": "19.2.3",
     "drizzle-kit": "0.31.10",
     "eslint": "9.39.4",
-    "eslint-config-next": "16.2.6",
-    "postcss": "8.5.8",
+    "eslint-config-next": "^16.5.0",
+    "postcss": "^8.5.34",
     "tailwindcss": "4.1.17",
     "typescript": "5.9.3"
   }

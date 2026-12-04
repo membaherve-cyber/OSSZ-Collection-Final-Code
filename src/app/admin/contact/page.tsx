@@ -2,10 +2,10 @@ import type { Metadata } from "next";
 import { desc } from "drizzle-orm";
 import { db } from "@/db";
 import { contactMessages } from "@/db/schema";
-import { getCurrentUser } from "@/lib/auth";
-import { redirect } from "next/navigation";
+import { guardPage } from "@/lib/guard";
 import { AdminContactInbox } from "@/components/admin-contact-inbox";
 
+export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Contact Messages — Admin" };
 
 export default async function AdminContactPage({
@@ -13,11 +13,8 @@ export default async function AdminContactPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  await guardPage("orders");
   const params = await searchParams;
-  const session = await getCurrentUser();
-  if (!session || (session.role !== "admin" && session.role !== "staff")) {
-    redirect("/admin");
-  }
 
   const messages = await db
     .select()

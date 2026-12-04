@@ -3,11 +3,25 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   compress: true,
+  serverExternalPackages: ["playwright-core", "axe-core"],
+  experimental: {
+    serverActions: {
+      allowedOrigins: [
+        "*.e2b.app",
+        "*.vercel.app",
+        "localhost:3000",
+        "127.0.0.1:3000",
+      ],
+    },
+  },
   // Vercel serverless functions include only traced files. The auto-setup logic
   // needs the seed scripts, schema SQL and catalogue images available at
   // runtime; include them explicitly so an empty production DB can self-heal.
   outputFileTracingIncludes: {
     "/*": ["./scripts/**/*", "./public/catalogue/**/*"],
+  },
+  outputFileTracingExcludes: {
+    "/*": ["./.git/**/*"],
   },
   images: {
     remotePatterns: [
@@ -46,6 +60,14 @@ const nextConfig: NextConfig = {
         ],
       },
       {
+        source: "/login",
+        headers: [{ key: "Cache-Control", value: "no-cache, no-store, must-revalidate" }],
+      },
+      {
+        source: "/register",
+        headers: [{ key: "Cache-Control", value: "no-cache, no-store, must-revalidate" }],
+      },
+      {
         source: "/icons/:path*",
         headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
       },
@@ -71,7 +93,11 @@ const nextConfig: NextConfig = {
               ]
             : []),
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
           { key: "X-DNS-Prefetch-Control", value: "on" },
+          ...(process.env.NODE_ENV === "production"
+            ? [{ key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" }]
+            : []),
         ],
       },
     ];

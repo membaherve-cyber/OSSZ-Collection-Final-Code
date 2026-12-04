@@ -1,15 +1,23 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { redirect } from "next/navigation";
-import { canEnterBackOffice, canFulfilOrders, canManageCatalogue, getCurrentUser, isAdmin } from "@/lib/auth";
-import { logoutAction } from "@/lib/actions";
+import {
+  canEnterBackOffice,
+  canFulfilOrders,
+  canManageCatalogue,
+  getCurrentUser,
+  getLoginRedirectUrl,
+  isAdmin,
+} from "@/lib/auth";
+import { SignOutButton } from "@/components/auth-forms";
 import { AdminBack } from "@/components/admin-back";
+import { AdminNavLink } from "@/components/admin-nav-link";
 
 export const dynamic = "force-dynamic";
 
 export default async function AdminLayout({ children }: { children: ReactNode }) {
   const user = await getCurrentUser();
-  if (!user) redirect("/login?next=/admin");
+  if (!user) redirect(await getLoginRedirectUrl("/admin"));
   if (!canEnterBackOffice(user.role)) redirect("/account");
 
   const groups: Array<{ title: string; links: Array<[string, string]> }> = [];
@@ -23,6 +31,8 @@ export default async function AdminLayout({ children }: { children: ReactNode })
         ["/admin/inventory", "Stock counts"],
         ["/admin/appointments", "Appointments"],
         ["/admin/notifications", "Customer messages"],
+        ["/admin/contact", "Contact inbox"],
+        ["/admin/ai-gaps", "AI gaps"],
       ],
     });
   }
@@ -65,9 +75,7 @@ export default async function AdminLayout({ children }: { children: ReactNode })
                 <p className="eyebrow">{group.title}</p>
                 <div className="mt-2 flex flex-col">
                   {group.links.map(([href, label]) => (
-                    <Link key={href} href={href} className="border-b border-line py-2 text-ink-soft hover:text-accent">
-                      {label}
-                    </Link>
+                    <AdminNavLink key={href} href={href} label={label} />
                   ))}
                 </div>
               </div>
@@ -75,7 +83,7 @@ export default async function AdminLayout({ children }: { children: ReactNode })
           </nav>
           <div className="mt-6 flex flex-col gap-2 text-xs">
             <Link href="/" className="text-muted link-underline">View the live site →</Link>
-            <form action={logoutAction}><button className="text-muted link-underline">Sign out</button></form>
+            <div><SignOutButton className="text-muted link-underline" /></div>
           </div>
         </aside>
         <section className="min-w-0">

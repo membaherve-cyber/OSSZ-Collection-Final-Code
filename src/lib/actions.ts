@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { randomBytes } from "node:crypto";
@@ -27,9 +27,14 @@ import {
   destroySession,
   getCurrentUser,
   hashPassword,
-  peekGuestId,
   verifyPassword,
+  type Role,
 } from "@/lib/auth";
+import {
+  findUserByIdentifier,
+  mergeGuestCart,
+  resolvePostAuthTarget,
+} from "@/lib/auth-helpers";
 import {
   computeDiscount,
   getCart,
@@ -45,20 +50,33 @@ export type ActionState = { ok: boolean; message: string; redirectTo?: string };
 /* ------------------------------- Cart ------------------------------ */
 
 export async function addToCart(variantId: number, quantity = 1) {
+  const cleanVariantId = Math.trunc(Number(variantId));
+  const cleanQty = Math.min(99, Math.max(1, Math.trunc(Number(quantity) || 0)));
+  if (!Number.isInteger(cleanVariantId) || cleanVariantId <= 0) {
+    return { ok: false, message: "Invalid item selected." };
+  }
+  const variant = (
+    await db.select({ id: productVariants.id }).from(productVariants).where(eq(productVariants.id, cleanVariantId)).limit(1)
+  )[0];
+  if (!variant) {
+    return { ok: false, message: "That variant is no longer available." };
+  }
+
   const cartId = await getOrCreateCartId();
   const existing = await db
     .select()
     .from(cartItems)
-    .where(and(eq(cartItems.cartId, cartId), eq(cartItems.variantId, variantId)))
+    .where(and(eq(cartItems.cartId, cartId), eq(cartItems.variantId, cleanVariantId)))
     .limit(1);
 
   if (existing[0]) {
+    const nextQty = Math.min(99, existing[0].quantity + cleanQty);
     await db
       .update(cartItems)
-      .set({ quantity: existing[0].quantity + quantity })
-      .where(eq(cartItems.id, existing[0].id));
+      .set({ quantity: nextQty })
+      .where(and(eq(cartItems.id, existing[0].id), eq(cartItems.cartId, cartId)));
   } else {
-    await db.insert(cartItems).values({ cartId, variantId, quantity });
+    await db.insert(cartItems).values({ cartId, variantId: cleanVariantId, quantity: cleanQty });
   }
   revalidatePath("/cart");
   revalidatePath("/");
@@ -66,10 +84,21 @@ export async function addToCart(variantId: number, quantity = 1) {
 }
 
 export async function updateCartLine(itemId: number, quantity: number) {
-  if (quantity <= 0) {
-    await db.delete(cartItems).where(eq(cartItems.id, itemId));
+  const cleanId = Math.trunc(Number(itemId));
+  const cleanQty = Math.trunc(Number(quantity));
+  if (!Number.isInteger(cleanId) || cleanId <= 0 || !Number.isFinite(cleanQty)) {
+    return { ok: false, message: "Invalid cart item." };
+  }
+  const cart = await getCart();
+  if (!cart.id) return { ok: false, message: "Your cart is empty." };
+
+  if (cleanQty <= 0) {
+    await db.delete(cartItems).where(and(eq(cartItems.id, cleanId), eq(cartItems.cartId, cart.id)));
   } else {
-    await db.update(cartItems).set({ quantity }).where(eq(cartItems.id, itemId));
+    await db
+      .update(cartItems)
+      .set({ quantity: Math.min(99, cleanQty) })
+      .where(and(eq(cartItems.id, cleanId), eq(cartItems.cartId, cart.id)));
   }
   revalidatePath("/cart");
   revalidatePath("/checkout");
@@ -77,14 +106,21 @@ export async function updateCartLine(itemId: number, quantity: number) {
 }
 
 export async function removeCartLine(itemId: number) {
-  await db.delete(cartItems).where(eq(cartItems.id, itemId));
+  const cleanId = Math.trunc(Number(itemId));
+  if (!Number.isInteger(cleanId) || cleanId <= 0) {
+    return { ok: false, message: "Invalid cart item." };
+  }
+  const cart = await getCart();
+  if (!cart.id) return { ok: false, message: "Your cart is empty." };
+
+  await db.delete(cartItems).where(and(eq(cartItems.id, cleanId), eq(cartItems.cartId, cart.id)));
   revalidatePath("/cart");
   revalidatePath("/checkout");
   return { ok: true, message: "Item removed." };
 }
 
 export async function applyCoupon(_prev: ActionState, formData: FormData): Promise<ActionState> {
-  const code = String(formData.get("code") ?? "").trim().toUpperCase();
+  const code = String(formData.get("code") ?? "").trim().toUpperCase().slice(0, 64);
   const cartId = await getOrCreateCartId();
   if (!code) {
     await db.update(carts).set({ couponCode: null }).where(eq(carts.id, cartId));
@@ -98,6 +134,9 @@ export async function applyCoupon(_prev: ActionState, formData: FormData): Promi
   if (coupon.expiresAt && new Date(coupon.expiresAt) < new Date()) {
     return { ok: false, message: "That code has expired." };
   }
+  if (coupon.usageLimit > 0 && coupon.timesUsed >= coupon.usageLimit) {
+    return { ok: false, message: "That code has reached its usage limit." };
+  }
   await db.update(carts).set({ couponCode: code }).where(eq(carts.id, cartId));
   revalidatePath("/cart");
   revalidatePath("/checkout");
@@ -105,54 +144,6 @@ export async function applyCoupon(_prev: ActionState, formData: FormData): Promi
 }
 
 /* ------------------------------ Auth ------------------------------- */
-
-async function mergeGuestCart(userId: number) {
-  const guestId = await peekGuestId();
-  if (!guestId) return;
-  const guestCart = (await db.select().from(carts).where(eq(carts.sessionId, guestId)).limit(1))[0];
-  if (!guestCart) return;
-  const userCart = (await db.select().from(carts).where(eq(carts.userId, userId)).limit(1))[0];
-  if (!userCart) {
-    await db.update(carts).set({ userId, sessionId: null }).where(eq(carts.id, guestCart.id));
-    return;
-  }
-  const guestLines = await db.select().from(cartItems).where(eq(cartItems.cartId, guestCart.id));
-  for (const line of guestLines) {
-    const match = (
-      await db
-        .select()
-        .from(cartItems)
-        .where(and(eq(cartItems.cartId, userCart.id), eq(cartItems.variantId, line.variantId)))
-        .limit(1)
-    )[0];
-    if (match) {
-      await db
-        .update(cartItems)
-        .set({ quantity: match.quantity + line.quantity })
-        .where(eq(cartItems.id, match.id));
-    } else {
-      await db
-        .insert(cartItems)
-        .values({ cartId: userCart.id, variantId: line.variantId, quantity: line.quantity });
-    }
-  }
-  await db.delete(carts).where(eq(carts.id, guestCart.id));
-}
-
-
-/**
- * Staff sign in with a short username, customers with their email address.
- * Both arrive in the same field, so resolve whichever matches.
- */
-async function findUserByIdentifier(identifier: string) {
-  const id = identifier.trim().toLowerCase();
-  if (!id) return null;
-  const byUsername = (
-    await db.select().from(users).where(eq(users.username, id)).limit(1)
-  )[0];
-  if (byUsername) return byUsername;
-  return (await db.select().from(users).where(eq(users.email, id)).limit(1))[0] ?? null;
-}
 
 export async function registerAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
@@ -174,7 +165,7 @@ export async function registerAction(_prev: ActionState, formData: FormData): Pr
     .returning();
   await mergeGuestCart(inserted[0].id);
   await createSession(inserted[0].id);
-  redirect(next);
+  redirect(resolvePostAuthTarget(next, "customer"));
 }
 
 export async function loginAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
@@ -187,9 +178,7 @@ export async function loginAction(_prev: ActionState, formData: FormData): Promi
   }
   await mergeGuestCart(user.id);
   await createSession(user.id);
-  const target =
-    next || (user.role === "customer" ? "/account" : "/admin");
-  redirect(target);
+  redirect(resolvePostAuthTarget(next, user.role as Role));
 }
 
 export async function logoutAction() {
@@ -311,13 +300,18 @@ export async function placeOrderAction(
   let discount = cart.couponCode ? await computeDiscount(cart.couponCode, subtotal) : 0;
   if (cart.couponCode) {
     const coupon = await getCoupon(cart.couponCode);
-    if (coupon?.type === "free_delivery") {
-      deliveryFee = 0;
-    }
-    if (coupon) {
+    const usable =
+      coupon &&
+      coupon.isActive &&
+      (!coupon.expiresAt || new Date(coupon.expiresAt) >= new Date()) &&
+      (coupon.usageLimit === 0 || coupon.timesUsed < coupon.usageLimit);
+    if (usable) {
+      if (coupon.type === "free_delivery") {
+        deliveryFee = 0;
+      }
       await db
         .update(coupons)
-        .set({ timesUsed: coupon.timesUsed + 1 })
+        .set({ timesUsed: sql`${coupons.timesUsed} + 1` })
         .where(eq(coupons.id, coupon.id));
     }
   }
@@ -569,10 +563,14 @@ export async function lookupOrder(orderNumber: string, contact: string) {
     .limit(1);
   const order = rows[0];
   if (!order) return null;
-  const match =
-    order.guestEmail.toLowerCase() === contact.trim().toLowerCase() ||
-    order.guestPhone.replace(/\D/g, "") === contact.replace(/\D/g, "");
-  if (!match) return null;
+  const cleanContact = contact.trim().toLowerCase();
+  const orderEmail = order.guestEmail.trim().toLowerCase();
+  const inputPhone = contact.replace(/\D/g, "");
+  const orderPhone = order.guestPhone.replace(/\D/g, "");
+
+  const emailMatches = orderEmail.length > 0 && cleanContact.includes("@") && orderEmail === cleanContact;
+  const phoneMatches = orderPhone.length >= 6 && inputPhone.length >= 6 && orderPhone === inputPhone;
+  if (!emailMatches && !phoneMatches) return null;
   const items = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id));
   return { order, items };
 }
@@ -652,6 +650,9 @@ export async function completePasswordResetAction(
 ): Promise<ActionState> {
   const token = String(formData.get("token") ?? "").trim();
   const password = String(formData.get("password") ?? "");
+  if (!token || token.length < 32) {
+    return { ok: false, message: "That link is invalid. Please request a new one." };
+  }
   if (password.length < 6) {
     return { ok: false, message: "Please choose a password of at least 6 characters." };
   }
@@ -663,7 +664,15 @@ export async function completePasswordResetAction(
     return { ok: false, message: "That link has expired. Please request a new one." };
   }
 
+  const consumed = await db
+    .update(passwordResets)
+    .set({ usedAt: new Date() })
+    .where(and(eq(passwordResets.id, row.id), isNull(passwordResets.usedAt)))
+    .returning({ id: passwordResets.id });
+  if (!consumed[0]) {
+    return { ok: false, message: "That link has already been used. Please request a new one." };
+  }
+
   await db.update(users).set({ passwordHash: hashPassword(password) }).where(eq(users.id, row.userId));
-  await db.update(passwordResets).set({ usedAt: new Date() }).where(eq(passwordResets.id, row.id));
   return { ok: true, message: "Your password has been changed. You may now sign in." };
 }

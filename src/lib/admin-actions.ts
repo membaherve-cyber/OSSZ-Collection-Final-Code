@@ -22,9 +22,29 @@ import {
   users,
 } from "@/db/schema";
 import { canFulfilOrders, canManageCatalogue, getCurrentUser, hashPassword, isAdmin } from "@/lib/auth";
-import { slugify } from "@/lib/utils";
+import { isSafeHttpUrl, isSafeMediaOrLinkUrl } from "@/lib/file-validation";
+import { ORDER_STATUSES, slugify } from "@/lib/utils";
 import { notifyOrderStatus } from "@/lib/notify";
 import type { ActionState } from "@/lib/actions";
+
+const VALID_ROLES = new Set(["customer", "uploader", "staff", "admin"]);
+const VALID_ORDER_STATUSES = new Set<string>(ORDER_STATUSES);
+const VALID_PAYMENT_STATUSES = new Set(["pending", "paid", "failed", "refunded", "awaiting_verification"]);
+const VALID_APPOINTMENT_STATUSES = new Set(["requested", "confirmed", "completed", "cancelled", "no_show"]);
+const VALID_COUPON_TYPES = new Set(["percentage", "fixed", "free_delivery"]);
+const VALID_JOURNAL_STATUSES = new Set(["draft", "published"]);
+const VALID_BLOCK_TYPES = new Set(["hero", "banner", "quote", "editorial", "lookbook", "feature"]);
+const VALID_DELIVERY_METHODS = new Set(["douala_local", "national", "pickup"]);
+
+function posInt(raw: FormDataEntryValue | null): number {
+  const n = Math.trunc(Number(raw ?? 0));
+  return Number.isInteger(n) && n > 0 ? n : 0;
+}
+
+function nonNegInt(raw: FormDataEntryValue | null, fallback = 0): number {
+  const n = Math.trunc(Number(raw ?? fallback));
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
 
 async function requireRole(check: "catalogue" | "orders" | "admin") {
   const user = await getCurrentUser();
@@ -48,8 +68,8 @@ async function log(actorId: number, actorEmail: string, action: string, detail: 
 export async function trackOrderAction(formData: FormData) {
   const user = await requireRole("orders");
   const orderNumber = String(formData.get("orderNumber") ?? "").trim().toUpperCase();
-  const status = String(formData.get("status"));
-  if (!orderNumber) return;
+  const status = String(formData.get("status") ?? "").trim();
+  if (!orderNumber || !VALID_ORDER_STATUSES.has(status)) return;
   const order = (
     await db.select().from(orders).where(eq(orders.orderNumber, orderNumber)).limit(1)
   )[0];
@@ -63,8 +83,9 @@ export async function trackOrderAction(formData: FormData) {
 
 export async function updateOrderStatusAction(formData: FormData) {
   const user = await requireRole("orders");
-  const id = Number(formData.get("id"));
-  const status = String(formData.get("status"));
+  const id = posInt(formData.get("id"));
+  const status = String(formData.get("status") ?? "").trim();
+  if (!id || !VALID_ORDER_STATUSES.has(status)) return;
   await db.update(orders).set({ status, updatedAt: new Date() }).where(eq(orders.id, id));
   await notifyOrderStatus(id, status);
   await log(user.id, user.email, "order.status", `Order ${id} → ${status}`);
@@ -74,8 +95,9 @@ export async function updateOrderStatusAction(formData: FormData) {
 
 export async function updatePaymentStatusAction(formData: FormData) {
   const user = await requireRole("orders");
-  const id = Number(formData.get("id"));
-  const paymentStatus = String(formData.get("paymentStatus"));
+  const id = posInt(formData.get("id"));
+  const paymentStatus = String(formData.get("paymentStatus") ?? "").trim();
+  if (!id || !VALID_PAYMENT_STATUSES.has(paymentStatus)) return;
   await db.update(orders).set({ paymentStatus, updatedAt: new Date() }).where(eq(orders.id, id));
   await log(user.id, user.email, "order.payment", `Order ${id} → ${paymentStatus}`);
   revalidatePath(`/admin/orders/${id}`);
@@ -85,11 +107,13 @@ export async function updatePaymentStatusAction(formData: FormData) {
 
 export async function updateStockAction(formData: FormData) {
   const user = await requireRole("orders");
-  const id = Number(formData.get("variantId"));
-  const stockQty = Math.max(0, Number(formData.get("stockQty") ?? 0));
+  const id = posInt(formData.get("variantId"));
+  if (!id) return;
+  const stockQty = nonNegInt(formData.get("stockQty"), 0);
   await db.update(productVariants).set({ stockQty }).where(eq(productVariants.id, id));
   await log(user.id, user.email, "stock.adjust", `Variant ${id} → ${stockQty}`);
   revalidatePath("/admin/inventory");
+  revalidatePath("/admin/products");
 }
 
 /* ---------------------------- Products ------------------------------ */
@@ -126,7 +150,7 @@ export async function saveProductAction(_prev: ActionState, formData: FormData):
   const photos = String(formData.get("photos") ?? "")
     .split("\n")
     .map((line) => line.trim())
-    .filter(Boolean);
+    .filter((line) => Boolean(line) && isSafeMediaOrLinkUrl(line));
   if (photos.length) {
     await db.delete(productImages).where(eq(productImages.productId, productId));
     for (const [index, url] of photos.entries()) {
@@ -177,14 +201,18 @@ export async function deleteProductAction(formData: FormData) {
 
 export async function saveCollectionAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const user = await requireRole("catalogue");
-  const id = Number(formData.get("id") ?? 0);
+  const id = posInt(formData.get("id"));
   const name = String(formData.get("name") ?? "").trim();
   if (!name) return { ok: false, message: "Please name the collection." };
+  const coverImage = String(formData.get("coverImage") ?? "").trim();
+  if (!isSafeMediaOrLinkUrl(coverImage)) {
+    return { ok: false, message: "Cover image must be a relative path or an http(s) URL." };
+  }
   const values = {
     name,
     slug: String(formData.get("slug") || slugify(name)),
     description: String(formData.get("description") ?? ""),
-    coverImage: String(formData.get("coverImage") ?? ""),
+    coverImage,
     season: String(formData.get("season") ?? ""),
     isFeatured: formData.get("isFeatured") === "on",
     isPublished: formData.get("isPublished") === "on",
@@ -202,16 +230,21 @@ export async function saveCollectionAction(_prev: ActionState, formData: FormDat
 
 export async function saveJournalAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const user = await requireRole("catalogue");
-  const id = Number(formData.get("id") ?? 0);
+  const id = posInt(formData.get("id"));
   const title = String(formData.get("title") ?? "").trim();
   if (!title) return { ok: false, message: "Please give the entry a title." };
-  const status = String(formData.get("status") ?? "draft");
+  const rawStatus = String(formData.get("status") ?? "draft").trim();
+  const status = VALID_JOURNAL_STATUSES.has(rawStatus) ? rawStatus : "draft";
+  const coverImage = String(formData.get("coverImage") ?? "").trim();
+  if (!isSafeMediaOrLinkUrl(coverImage)) {
+    return { ok: false, message: "Cover image must be a relative path or an http(s) URL." };
+  }
   const values = {
     title,
     slug: String(formData.get("slug") || slugify(title)),
     excerpt: String(formData.get("excerpt") ?? ""),
     body: String(formData.get("body") ?? ""),
-    coverImage: String(formData.get("coverImage") ?? ""),
+    coverImage,
     authorName: String(formData.get("authorName") || "OSSZ Studio"),
     status,
     publishedAt: status === "published" ? new Date() : null,
@@ -229,16 +262,22 @@ export async function saveJournalAction(_prev: ActionState, formData: FormData):
 
 export async function saveHomeBlockAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const user = await requireRole("catalogue");
-  const id = Number(formData.get("id") ?? 0);
+  const id = posInt(formData.get("id"));
+  const rawType = String(formData.get("type") ?? "banner").trim();
+  const imageUrl = String(formData.get("imageUrl") ?? "").trim();
+  const ctaHref = String(formData.get("ctaHref") ?? "/shop").trim() || "/shop";
+  if (!isSafeMediaOrLinkUrl(imageUrl) || !isSafeMediaOrLinkUrl(ctaHref)) {
+    return { ok: false, message: "Image and CTA links must be relative paths or http(s) URLs." };
+  }
   const values = {
-    type: String(formData.get("type") ?? "banner"),
+    type: VALID_BLOCK_TYPES.has(rawType) ? rawType : "banner",
     eyebrow: String(formData.get("eyebrow") ?? ""),
     heading: String(formData.get("heading") ?? ""),
     body: String(formData.get("body") ?? ""),
-    imageUrl: String(formData.get("imageUrl") ?? ""),
+    imageUrl,
     ctaLabel: String(formData.get("ctaLabel") ?? ""),
-    ctaHref: String(formData.get("ctaHref") ?? "/shop"),
-    sortOrder: Number(formData.get("sortOrder") ?? 0),
+    ctaHref,
+    sortOrder: nonNegInt(formData.get("sortOrder"), 0),
     isPublished: formData.get("isPublished") === "on",
   };
   if (id) await db.update(homeBlocks).set(values).where(eq(homeBlocks.id, id));
@@ -261,18 +300,25 @@ export async function deleteHomeBlockAction(formData: FormData) {
 export async function saveLookAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   await requireRole("catalogue");
   const imageUrl = String(formData.get("imageUrl") ?? "").trim();
-  if (!imageUrl) return { ok: false, message: "A photo or video is required." };
+  if (!imageUrl || !isSafeMediaOrLinkUrl(imageUrl)) {
+    return { ok: false, message: "A valid photo or video URL is required." };
+  }
   const mediaType = String(formData.get("mediaType") ?? "image") === "video" ? "video" : "image";
+  const rawVideoUrl = String(formData.get("videoUrl") ?? imageUrl).trim();
+  const rawPosterUrl = String(formData.get("posterUrl") ?? "").trim();
+  if (!isSafeMediaOrLinkUrl(rawVideoUrl) || !isSafeMediaOrLinkUrl(rawPosterUrl)) {
+    return { ok: false, message: "Video and poster URLs must be relative paths or http(s) URLs." };
+  }
   await db.insert(lookbookItems).values({
     title: String(formData.get("title") ?? ""),
     caption: String(formData.get("caption") ?? ""),
     imageUrl,
     mediaType,
-    videoUrl: mediaType === "video" ? String(formData.get("videoUrl") ?? imageUrl) : null,
-    posterUrl: mediaType === "video" ? String(formData.get("posterUrl") ?? "") || null : null,
-    durationSeconds: mediaType === "video" ? Number(formData.get("durationSeconds")) || null : null,
+    videoUrl: mediaType === "video" ? rawVideoUrl : null,
+    posterUrl: mediaType === "video" ? rawPosterUrl || null : null,
+    durationSeconds: mediaType === "video" ? nonNegInt(formData.get("durationSeconds"), 0) || null : null,
     productSlug: String(formData.get("productSlug") ?? ""),
-    sortOrder: Number(formData.get("sortOrder") ?? 0),
+    sortOrder: nonNegInt(formData.get("sortOrder"), 0),
   });
   revalidatePath("/admin/lookbook");
   revalidatePath("/lookbook");
@@ -291,7 +337,7 @@ export async function deleteLookAction(formData: FormData) {
 export async function addMediaAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const user = await requireRole("catalogue");
   const url = String(formData.get("url") ?? "").trim();
-  if (!url.startsWith("http")) return { ok: false, message: "Please paste a full image link (https://…)." };
+  if (!isSafeHttpUrl(url)) return { ok: false, message: "Please paste a valid image link (https://…)." };
   await db.insert(media).values({
     url,
     altText: String(formData.get("altText") ?? ""),
@@ -312,26 +358,32 @@ export async function deleteMediaAction(formData: FormData) {
 
 export async function saveCouponAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const user = await requireRole("admin");
-  const code = String(formData.get("code") ?? "").trim().toUpperCase();
+  const code = String(formData.get("code") ?? "").trim().toUpperCase().slice(0, 64);
   if (!code) return { ok: false, message: "A code is required." };
-  const expires = String(formData.get("expiresAt") ?? "");
+  const rawType = String(formData.get("type") ?? "percentage").trim();
+  const type = VALID_COUPON_TYPES.has(rawType) ? rawType : "percentage";
+  const rawValue = nonNegInt(formData.get("value"), 0);
+  const value = type === "percentage" ? Math.min(100, rawValue) : rawValue;
+  const usageLimit = nonNegInt(formData.get("usageLimit"), 0);
+  const expires = String(formData.get("expiresAt") ?? "").trim();
+  const expiresAt = expires && !Number.isNaN(Date.parse(expires)) ? new Date(expires) : null;
   await db
     .insert(coupons)
     .values({
       code,
-      type: String(formData.get("type") ?? "percentage"),
-      value: Number(formData.get("value") ?? 0),
-      usageLimit: Number(formData.get("usageLimit") ?? 0),
-      expiresAt: expires ? new Date(expires) : null,
+      type,
+      value,
+      usageLimit,
+      expiresAt,
       isActive: true,
     })
     .onConflictDoUpdate({
       target: coupons.code,
       set: {
-        type: String(formData.get("type") ?? "percentage"),
-        value: Number(formData.get("value") ?? 0),
-        usageLimit: Number(formData.get("usageLimit") ?? 0),
-        expiresAt: expires ? new Date(expires) : null,
+        type,
+        value,
+        usageLimit,
+        expiresAt,
       },
     });
   await log(user.id, user.email, "coupon.save", code);
@@ -341,7 +393,8 @@ export async function saveCouponAction(_prev: ActionState, formData: FormData): 
 
 export async function toggleCouponAction(formData: FormData) {
   await requireRole("admin");
-  const id = Number(formData.get("id"));
+  const id = posInt(formData.get("id"));
+  if (!id) return;
   const active = formData.get("isActive") === "true";
   await db.update(coupons).set({ isActive: !active }).where(eq(coupons.id, id));
   revalidatePath("/admin/coupons");
@@ -351,8 +404,9 @@ export async function toggleCouponAction(formData: FormData) {
 
 export async function setAppointmentStatusAction(formData: FormData) {
   const user = await requireRole("orders");
-  const id = Number(formData.get("id"));
-  const status = String(formData.get("status"));
+  const id = posInt(formData.get("id"));
+  const status = String(formData.get("status") ?? "").trim();
+  if (!id || !VALID_APPOINTMENT_STATUSES.has(status)) return;
   await db.update(appointments).set({ status }).where(eq(appointments.id, id));
   await log(user.id, user.email, "appointment.status", `Appointment ${id} → ${status}`);
   revalidatePath("/admin/appointments");
@@ -393,12 +447,13 @@ export async function saveSettingsAction(_prev: ActionState, formData: FormData)
 
 export async function saveZoneAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   await requireRole("admin");
-  const id = Number(formData.get("id") ?? 0);
+  const id = posInt(formData.get("id"));
+  const rawMethod = String(formData.get("method") ?? "douala_local").trim();
   const values = {
-    name: String(formData.get("name") ?? ""),
-    method: String(formData.get("method") ?? "douala_local"),
-    fee: Number(formData.get("fee") ?? 0),
-    etaLabel: String(formData.get("etaLabel") ?? ""),
+    name: String(formData.get("name") ?? "").trim(),
+    method: VALID_DELIVERY_METHODS.has(rawMethod) ? rawMethod : "douala_local",
+    fee: nonNegInt(formData.get("fee"), 0),
+    etaLabel: String(formData.get("etaLabel") ?? "").trim(),
     isActive: true,
   };
   if (!values.name) return { ok: false, message: "Please name the zone." };
@@ -431,19 +486,39 @@ export async function saveFaqAction(_prev: ActionState, formData: FormData): Pro
 export async function saveStaffAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const user = await requireRole("admin");
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
-  const role = String(formData.get("role") ?? "staff");
-  const fullName = String(formData.get("fullName") ?? "");
+  const role = String(formData.get("role") ?? "staff").trim();
+  const fullName = String(formData.get("fullName") ?? "").trim();
   const password = String(formData.get("password") ?? "");
-  if (!email) return { ok: false, message: "An email is required." };
+  if (!email || !email.includes("@")) return { ok: false, message: "A valid email is required." };
+  if (!VALID_ROLES.has(role)) return { ok: false, message: "Invalid role selected." };
 
   const existing = (await db.select().from(users).where(eq(users.email, email)).limit(1))[0];
   if (existing) {
-    await db.update(users).set({ role, fullName: fullName || existing.fullName }).where(eq(users.id, existing.id));
+    if (existing.id === user.id && role !== "admin") {
+      return { ok: false, message: "You cannot remove your own administrator role." };
+    }
+    const patch: { role: string; fullName: string; passwordHash?: string } = {
+      role,
+      fullName: fullName || existing.fullName,
+    };
+    if (password) {
+      if (password.length < 6) {
+        return { ok: false, message: "Password must be at least 6 characters." };
+      }
+      patch.passwordHash = hashPassword(password);
+    }
+    await db.update(users).set(patch).where(eq(users.id, existing.id));
   } else {
     if (password.length < 6) return { ok: false, message: "New accounts need a password of 6+ characters." };
     await db.insert(users).values({ email, fullName, role, passwordHash: hashPassword(password) });
   }
-  await log(user.id, user.email, "staff.save", `${email} → ${role}`);
+  await log(user.id, user.email, "staff.save", `${email} → ${role}${password ? " (password updated)" : ""}`);
   revalidatePath("/admin/staff");
-  return { ok: true, message: `${email} is now a ${role}.` };
+  revalidatePath("/admin");
+  return {
+    ok: true,
+    message: password && existing
+      ? `${email} updated (${role}) with a new password.`
+      : `${email} is now a ${role}.`,
+  };
 }

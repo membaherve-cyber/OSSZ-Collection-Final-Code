@@ -1,11 +1,5 @@
-import { drizzle } from "drizzle-orm/node-postgres";
+import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-
-const databaseUrl = process.env.DATABASE_URL;
-
-if (!databaseUrl) {
-  throw new Error("DATABASE_URL is required");
-}
 
 /**
  * Managed Postgres providers (Neon, Supabase, Vercel Postgres) require TLS,
@@ -16,30 +10,57 @@ if (!databaseUrl) {
  * Set DATABASE_SSL="disable" to force it off (e.g. a self-hosted DB on a
  * private network), or "require" to force it on.
  */
-function sslConfig() {
+function sslConfig(databaseUrl: string) {
   const mode = process.env.DATABASE_SSL;
   if (mode === "disable") return false;
   if (mode === "require") return { rejectUnauthorized: false };
-  const isLocal = /@(localhost|127\.0\.0\.1|::1)[:/]/.test(databaseUrl ?? "");
+  const isLocal = /@(localhost|127\.0\.0\.1|::1)[:/]/.test(databaseUrl);
   return isLocal ? false : { rejectUnauthorized: false };
 }
 
 const globalForDb = globalThis as typeof globalThis & {
   __arenaNextJsPostgresqlPool?: Pool;
+  __arenaNextJsPostgresqlDb?: NodePgDatabase;
 };
 
-export const pool =
-  globalForDb.__arenaNextJsPostgresqlPool ??
-  new Pool({
+function getPool(): Pool {
+  if (globalForDb.__arenaNextJsPostgresqlPool) {
+    return globalForDb.__arenaNextJsPostgresqlPool;
+  }
+  const databaseUrl = process.env.DATABASE_URL;
+  if (!databaseUrl) {
+    throw new Error("DATABASE_URL is required");
+  }
+  const instance = new Pool({
     connectionString: databaseUrl,
-    ssl: sslConfig(),
+    ssl: sslConfig(databaseUrl),
     // Serverless platforms open many short-lived connections; a small ceiling
     // keeps us within managed-Postgres connection limits.
     max: Number(process.env.DATABASE_POOL_MAX ?? 10),
   });
-
-if (process.env.NODE_ENV !== "production") {
-  globalForDb.__arenaNextJsPostgresqlPool = pool;
+  globalForDb.__arenaNextJsPostgresqlPool = instance;
+  return instance;
 }
 
-export const db = drizzle(pool);
+function getDb(): NodePgDatabase {
+  if (!globalForDb.__arenaNextJsPostgresqlDb) {
+    globalForDb.__arenaNextJsPostgresqlDb = drizzle(getPool());
+  }
+  return globalForDb.__arenaNextJsPostgresqlDb;
+}
+
+export const pool: Pool = new Proxy({} as Pool, {
+  get(_target, prop, receiver) {
+    const instance = getPool();
+    const value = Reflect.get(instance, prop, receiver);
+    return typeof value === "function" ? value.bind(instance) : value;
+  },
+});
+
+export const db: NodePgDatabase = new Proxy({} as NodePgDatabase, {
+  get(_target, prop, receiver) {
+    const instance = getDb();
+    const value = Reflect.get(instance, prop, receiver);
+    return typeof value === "function" ? value.bind(instance) : value;
+  },
+});

@@ -7,9 +7,16 @@ export async function register() {
   if (process.env.OSSZ_SKIP_BOOTSTRAP === "1") return;
   const { bootstrap } = await import("@/lib/bootstrap");
 
-  // Fire-and-forget. `register()` is awaited by Next before the server begins
-  // serving, so awaiting a seed run here would delay startup — and a slow or
-  // unreachable database would hold the whole site down. Recovery is a
-  // background concern; serving pages is not.
-  void bootstrap().catch(() => {});
+  // Run bootstrap and wait briefly (up to 5s) so local schema setup / column
+  // sync completes before the very first page request, without stalling server
+  // startup if a remote database is slow or unreachable.
+  const work = bootstrap().catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    work,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, 5000);
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
 }

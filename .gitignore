@@ -13,8 +13,8 @@ next-env.d.ts
 
 # env — never commit secrets
 .env
-.env*.local
-.env.production
+.env.*
+!.env.example
 
 # misc
 .DS_Store
@@ -33,4 +33,3 @@ yarn-error.log*
 .php-lint/
 
 .vercel
-ossz-laravel/ - Copy.env

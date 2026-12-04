@@ -43,7 +43,7 @@ export default async function StaffPage() {
               <option value="customer">Customer — no back office</option>
             </select>
           </div>
-          <div><label className="label" htmlFor="password">Password (new accounts only)</label><input id="password" name="password" type="password" className="field" /></div>
+          <div><label className="label" htmlFor="password">Password (optional for existing)</label><input id="password" name="password" type="password" minLength={6} className="field" /></div>
         </ActionForm>
       </section>
 

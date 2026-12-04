@@ -8,6 +8,9 @@ import { ConciergeMount } from "@/components/concierge-mount";
 import { PageBack } from "@/components/page-back";
 import { BackSlot } from "@/components/back-slot";
 import { Analytics } from "@/components/analytics";
+import { SessionBridge } from "@/components/session-bridge";
+import { SESSION_BRIDGE_INLINE_SCRIPT } from "@/lib/session-bridge";
+import { getCurrentUser } from "@/lib/auth";
 import dynamic from "next/dynamic";
 
 // Registers the service worker and offers install — no first-paint value.
@@ -58,10 +61,17 @@ export const metadata: Metadata = {
 };
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
-  const locale = await getLocale();
+  const [locale, user] = await Promise.all([getLocale(), getCurrentUser()]);
   return (
     <html lang={locale} className={poppins.variable}>
+      <head>
+        <script
+          id="ossz-session-bridge"
+          dangerouslySetInnerHTML={{ __html: SESSION_BRIDGE_INLINE_SCRIPT }}
+        />
+      </head>
       <body className="min-h-screen bg-canvas text-ink antialiased">
+        <SessionBridge serverAuthenticated={Boolean(user)} />
         <a
           href="#main"
           className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-[100] focus:bg-ink focus:px-4 focus:py-2 focus:text-white"

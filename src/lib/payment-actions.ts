@@ -6,24 +6,41 @@ import { db } from "@/db";
 import {
   orderItems,
   orders,
-  productImages,
   productVariants,
   products,
   carts,
   cartItems,
   coupons,
+  users,
 } from "@/db/schema";
-import { and, eq, sql } from "drizzle-orm";
-import { getCart, getSettings, listDeliveryZones } from "@/lib/store";
-import { getCurrentUser } from "@/lib/auth";
+import { eq, sql } from "drizzle-orm";
+import { computeDiscount, getCart, getCoupon, listDeliveryZones } from "@/lib/store";
+import {
+  cookieFlags,
+  createSession,
+  getCurrentUser,
+  hashPassword,
+  signJsonPayload,
+  verifyJsonPayload,
+} from "@/lib/auth";
 import { makeOrderNumber } from "@/lib/utils";
 import { notifyOrderPlaced } from "@/lib/notify";
-import { computeDiscount, getCoupon } from "@/lib/store";
 import { cookies } from "next/headers";
 
 export type ActionState = { ok: boolean; message: string; redirectTo?: string };
 
 const PENDING_ORDER_COOKIE = "ossz_pending_order";
+const PROOF_URL_RE = /^\/uploads\/payment-proofs\/proof-[a-zA-Z0-9_-]+\.(jpg|png|webp)$/;
+const ALLOWED_DELIVERY_METHODS = new Set(["douala_local", "national", "pickup"]);
+const ALLOWED_PAYMENT_METHODS = new Set([
+  "mobile_money_mtn",
+  "mobile_money_orange",
+  "orange_money",
+  "mtn_momo",
+  "card",
+  "cod",
+  "bank_transfer",
+]);
 
 export interface PendingOrderData {
   orderNumber: string;
@@ -38,18 +55,16 @@ export interface PendingOrderData {
   street: string;
   notes: string;
   createAccount: boolean;
-  password: string;
-  subtotal: number;
-  discount: number;
-  deliveryFee: number;
-  total: number;
+  /** Pre-hashed password — plaintext passwords are never persisted in cookies. */
+  passwordHash: string;
   couponCode: string;
+  issuedAt: number;
 }
 
 /**
- * Step 1: Save checkout data as a pending order in a cookie.
- * This is called when the user clicks "Place Order" in the checkout form.
- * It does NOT create the order yet — that happens after proof of payment is uploaded.
+ * Step 1: Save checkout metadata as an HMAC-signed pending order cookie.
+ * Does NOT create the order yet — that happens after proof of payment is uploaded.
+ * Totals are always recomputed server-side from the live cart in Step 2.
  */
 export async function createPendingOrderAction(
   _prev: ActionState,
@@ -60,12 +75,14 @@ export async function createPendingOrderAction(
     return { ok: false, message: "Your cart is empty." };
   }
 
-  const email = String(formData.get("email") ?? "").trim().toLowerCase();
-  const phone = String(formData.get("phone") ?? "").trim();
-  const customerName = String(formData.get("customerName") ?? "").trim();
-  const deliveryMethod = String(formData.get("deliveryMethod") ?? "national");
+  const email = String(formData.get("email") ?? "").trim().toLowerCase().slice(0, 160);
+  const phone = String(formData.get("phone") ?? "").trim().slice(0, 40);
+  const customerName = String(formData.get("customerName") ?? "").trim().slice(0, 120);
+  const rawDelivery = String(formData.get("deliveryMethod") ?? "national").trim();
+  const deliveryMethod = ALLOWED_DELIVERY_METHODS.has(rawDelivery) ? rawDelivery : "national";
   const zoneId = Number(formData.get("zoneId") ?? 0);
-  const paymentMethod = String(formData.get("paymentMethod") ?? "mobile_money_mtn");
+  const rawPayment = String(formData.get("paymentMethod") ?? "mobile_money_mtn").trim();
+  const paymentMethod = ALLOWED_PAYMENT_METHODS.has(rawPayment) ? rawPayment : "mobile_money_mtn";
   const createAccount = formData.get("createAccount") === "on";
   const password = String(formData.get("password") ?? "");
 
@@ -73,7 +90,16 @@ export async function createPendingOrderAction(
     return { ok: false, message: "Please provide your name." };
   }
   if (!email && !phone) {
-    return { ok: false, message: "Please provide either an email address or a phone number so we can reach you." };
+    return {
+      ok: false,
+      message: "Please provide either an email address or a phone number so we can reach you.",
+    };
+  }
+  if (createAccount && (!email || password.length < 6)) {
+    return {
+      ok: false,
+      message: "To create an account, enter an email address and a password of at least 6 characters.",
+    };
   }
 
   const zones = await listDeliveryZones();
@@ -84,12 +110,17 @@ export async function createPendingOrderAction(
   let discount = cart.couponCode ? await computeDiscount(cart.couponCode, subtotal) : 0;
   if (cart.couponCode) {
     const coupon = await getCoupon(cart.couponCode);
-    if (coupon?.type === "free_delivery") {
+    const couponUsable =
+      coupon &&
+      coupon.isActive &&
+      (!coupon.expiresAt || new Date(coupon.expiresAt) >= new Date()) &&
+      (coupon.usageLimit === 0 || coupon.timesUsed < coupon.usageLimit);
+    if (couponUsable && coupon.type === "free_delivery") {
       deliveryFee = 0;
     }
   }
   if (discount > subtotal) discount = subtotal;
-  const total = subtotal - discount + deliveryFee;
+  const total = Math.max(0, subtotal - discount + deliveryFee);
 
   const orderNumber = makeOrderNumber();
 
@@ -99,84 +130,123 @@ export async function createPendingOrderAction(
     phone,
     customerName,
     deliveryMethod,
-    zoneId,
+    zoneId: Number.isInteger(zoneId) && zoneId > 0 ? zoneId : 0,
     paymentMethod,
-    city: String(formData.get("city") ?? "Douala"),
-    area: String(formData.get("area") ?? ""),
-    street: String(formData.get("street") ?? ""),
-    notes: String(formData.get("notes") ?? ""),
+    city: String(formData.get("city") ?? "Douala").trim().slice(0, 80),
+    area: String(formData.get("area") ?? "").trim().slice(0, 120),
+    street: String(formData.get("street") ?? "").trim().slice(0, 200),
+    notes: String(formData.get("notes") ?? "").trim().slice(0, 500),
     createAccount,
-    password,
-    subtotal,
-    discount,
-    deliveryFee,
-    total,
+    passwordHash: createAccount && password.length >= 6 ? hashPassword(password) : "",
     couponCode: cart.couponCode ?? "",
+    issuedAt: Date.now(),
   };
 
+  const flags = await cookieFlags();
   const cookieStore = await cookies();
-  cookieStore.set(PENDING_ORDER_COOKIE, JSON.stringify(pendingData), {
+  cookieStore.set(PENDING_ORDER_COOKIE, signJsonPayload(pendingData), {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
+    sameSite: flags.sameSite,
+    secure: flags.secure,
+    ...(flags.partitioned ? { partitioned: true } : {}),
     maxAge: 60 * 30, // 30 minutes
     path: "/",
   });
 
-  redirect(`/checkout/payment-proof?method=${encodeURIComponent(paymentMethod)}&total=${total}&order=${encodeURIComponent(orderNumber)}`);
+  redirect(
+    `/checkout/payment-proof?method=${encodeURIComponent(paymentMethod)}&total=${total}&order=${encodeURIComponent(orderNumber)}`,
+  );
 }
 
 /**
  * Step 2: Finalize the order after the user has uploaded proof of payment.
- * This reads the pending order from the cookie, creates the real order, and clears the cart.
+ * Verifies the HMAC-signed pending cookie, recomputes pricing server-side from
+ * the live cart/zones/coupons, persists the order, and clears the cart.
  */
 export async function finalizeOrderAction(
   _prev: ActionState,
   formData: FormData,
 ): Promise<ActionState> {
-  const proofUrl = String(formData.get("proofUrl") ?? "");
-  if (!proofUrl) {
-    return { ok: false, message: "Please upload a proof of payment before confirming." };
+  const proofUrl = String(formData.get("proofUrl") ?? "").trim();
+  if (!proofUrl || !PROOF_URL_RE.test(proofUrl)) {
+    return { ok: false, message: "Please upload a valid proof of payment image before confirming." };
   }
 
   const cookieStore = await cookies();
   const raw = cookieStore.get(PENDING_ORDER_COOKIE)?.value;
   if (!raw) {
-    return { ok: false, message: "Your checkout session has expired. Please go back to the cart and try again." };
+    return {
+      ok: false,
+      message: "Your checkout session has expired. Please go back to the cart and try again.",
+    };
   }
 
-  let pending: PendingOrderData;
-  try {
-    pending = JSON.parse(raw);
-  } catch {
-    return { ok: false, message: "Could not read your checkout data. Please start again." };
+  const pending = verifyJsonPayload<PendingOrderData>(raw);
+  if (!pending || !pending.orderNumber || Date.now() - pending.issuedAt > 1000 * 60 * 35) {
+    return {
+      ok: false,
+      message: "Your checkout session expired or could not be verified. Please start again.",
+    };
   }
 
   const user = await getCurrentUser();
   const cart = await getCart();
   if (!cart.id || cart.lines.length === 0) {
-    cookieStore.delete(PENDING_ORDER_COOKIE);
+    const flags = await cookieFlags();
+    cookieStore.set(PENDING_ORDER_COOKIE, "", {
+      httpOnly: true,
+      path: "/",
+      maxAge: 0,
+      sameSite: flags.sameSite,
+      secure: flags.secure,
+      ...(flags.partitioned ? { partitioned: true } : {}),
+    });
     return { ok: false, message: "Your cart is empty." };
   }
 
   const zones = await listDeliveryZones();
-  const zone = zones.find((z) => z.id === pending.zoneId) ?? zones.find((z) => z.method === pending.deliveryMethod);
+  const zone =
+    zones.find((z) => z.id === pending.zoneId) ??
+    zones.find((z) => z.method === pending.deliveryMethod);
+
+  // Always recompute pricing server-side from the live cart & rules.
+  const subtotal = cart.subtotal;
+  const activeCouponCode = (cart.couponCode || pending.couponCode || "").trim().toUpperCase();
+  let deliveryFee = pending.deliveryMethod === "pickup" ? 0 : (zone?.fee ?? 6500);
+  let discount = 0;
+  let appliedCouponId: number | null = null;
+  let appliedCouponCode = "";
+
+  if (activeCouponCode) {
+    const coupon = await getCoupon(activeCouponCode);
+    const usable =
+      coupon &&
+      coupon.isActive &&
+      (!coupon.expiresAt || new Date(coupon.expiresAt) >= new Date()) &&
+      (coupon.usageLimit === 0 || coupon.timesUsed < coupon.usageLimit);
+    if (usable) {
+      discount = await computeDiscount(activeCouponCode, subtotal);
+      if (coupon.type === "free_delivery") {
+        deliveryFee = 0;
+      }
+      appliedCouponId = coupon.id;
+      appliedCouponCode = coupon.code;
+    }
+  }
+  if (discount > subtotal) discount = subtotal;
+  const total = Math.max(0, subtotal - discount + deliveryFee);
 
   let userId = user?.id ?? null;
-  if (!user && pending.createAccount && pending.password.length >= 6) {
-    const { hashPassword, createSession } = await import("@/lib/auth");
-    const exists = (await db.select().from((await import("@/db/schema")).users).where(
-      eq((await import("@/db/schema")).users.email, pending.email)
-    ).limit(1))[0];
+  if (!user && pending.createAccount && pending.email && pending.passwordHash) {
+    const exists = (await db.select().from(users).where(eq(users.email, pending.email)).limit(1))[0];
     if (!exists) {
-      const { users } = await import("@/db/schema");
       const created = await db
         .insert(users)
         .values({
           email: pending.email,
           phone: pending.phone,
           fullName: pending.customerName,
-          passwordHash: hashPassword(pending.password),
+          passwordHash: pending.passwordHash,
           role: "customer",
         })
         .returning();
@@ -204,11 +274,11 @@ export async function finalizeOrderAction(
       guestPhone: pending.phone,
       customerName: pending.customerName,
       status: "placed",
-      subtotal: pending.subtotal,
-      discount: pending.discount,
-      deliveryFee: pending.deliveryFee,
-      total: pending.total,
-      couponCode: pending.couponCode,
+      subtotal,
+      discount,
+      deliveryFee,
+      total,
+      couponCode: appliedCouponCode,
       paymentMethod: pending.paymentMethod,
       paymentStatus: "pending", // awaiting manual verification
       deliveryMethod: pending.deliveryMethod,
@@ -241,14 +311,11 @@ export async function finalizeOrderAction(
       .where(eq(products.id, line.productId));
   }
 
-  if (pending.couponCode) {
-    const coupon = await getCoupon(pending.couponCode);
-    if (coupon) {
-      await db
-        .update(coupons)
-        .set({ timesUsed: coupon.timesUsed + 1 })
-        .where(eq(coupons.id, coupon.id));
-    }
+  if (appliedCouponId !== null) {
+    await db
+      .update(coupons)
+      .set({ timesUsed: sql`${coupons.timesUsed} + 1` })
+      .where(eq(coupons.id, appliedCouponId));
   }
 
   await db.delete(cartItems).where(eq(cartItems.cartId, cart.id));
@@ -256,7 +323,15 @@ export async function finalizeOrderAction(
 
   await notifyOrderPlaced(order.id);
 
-  cookieStore.delete(PENDING_ORDER_COOKIE);
+  const flags = await cookieFlags();
+  cookieStore.set(PENDING_ORDER_COOKIE, "", {
+    httpOnly: true,
+    path: "/",
+    maxAge: 0,
+    sameSite: flags.sameSite,
+    secure: flags.secure,
+    ...(flags.partitioned ? { partitioned: true } : {}),
+  });
 
   revalidatePath("/cart");
   revalidatePath("/checkout");

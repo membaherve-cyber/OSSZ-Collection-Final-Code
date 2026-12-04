@@ -28,7 +28,10 @@ export default async function FaqPage() {
 
   return (
     <div className="wrap max-w-3xl py-14">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c") }}
+      />
       <p className="eyebrow">{t(locale, "faq.eyebrow")}</p>
       <h1 className="display mt-2 text-4xl md:text-5xl">{t(locale, "faq.title")}</h1>
       <p className="mt-4 text-sm text-ink-soft">

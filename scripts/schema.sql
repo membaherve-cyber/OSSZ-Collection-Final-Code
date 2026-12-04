@@ -262,6 +262,10 @@ CREATE TABLE public.lookbook_items (
     title text DEFAULT ''::text NOT NULL,
     caption text DEFAULT ''::text NOT NULL,
     image_url text NOT NULL,
+    media_type text DEFAULT 'image'::text NOT NULL,
+    video_url text,
+    poster_url text,
+    duration_seconds integer,
     product_slug text DEFAULT ''::text NOT NULL,
     sort_order integer DEFAULT 0 NOT NULL,
     caption_fr text DEFAULT ''::text NOT NULL
@@ -360,6 +364,7 @@ CREATE TABLE public.orders (
     delivery_method text DEFAULT 'douala_local'::text NOT NULL,
     delivery_zone text DEFAULT ''::text NOT NULL,
     shipping_snapshot jsonb,
+    payment_proof_url text,
     notes text DEFAULT ''::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
@@ -648,3 +653,19 @@ ALTER TABLE ONLY public.wishlists
     ADD CONSTRAINT wishlists_product_id_products_id_fk FOREIGN KEY (product_id) REFERENCES public.products(id) ON DELETE CASCADE;
 ALTER TABLE ONLY public.wishlists
     ADD CONSTRAINT wishlists_user_id_users_id_fk FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+CREATE TABLE IF NOT EXISTS public.ai_gaps (
+    id serial PRIMARY KEY,
+    session_id text DEFAULT ''::text NOT NULL,
+    question text NOT NULL,
+    locale text DEFAULT 'en'::text NOT NULL,
+    detected_intent text DEFAULT ''::text NOT NULL,
+    search_performed text DEFAULT ''::text NOT NULL,
+    search_result text DEFAULT ''::text NOT NULL,
+    reason text DEFAULT ''::text NOT NULL,
+    resolved_answer text DEFAULT ''::text NOT NULL,
+    resolved_by integer REFERENCES public.users(id) ON DELETE SET NULL,
+    status text DEFAULT 'open'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ai_gaps_session_idx ON public.ai_gaps USING btree (session_id);

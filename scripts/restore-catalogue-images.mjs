@@ -27,13 +27,13 @@ let kept = 0;
 for (const [file, base64] of Object.entries(archive)) {
   const safe = file.replace(/[^A-Za-z0-9_.-]/g, "");
   const target = path.join(outDir, safe);
-  const data = Buffer.from(base64, "base64");
 
-  if (fs.existsSync(target) && fs.statSync(target).size === data.length) {
+  if (fs.existsSync(target) && fs.statSync(target).size > 0) {
     kept += 1;
     continue;
   }
 
+  const data = Buffer.from(base64, "base64");
   fs.writeFileSync(target, data);
   written += 1;
 }

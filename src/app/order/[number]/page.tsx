@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { db } from "@/db";
 import { orderItems, orders } from "@/db/schema";
 import { getSettings } from "@/lib/store";
+import { canFulfilOrders, getCurrentUser } from "@/lib/auth";
 import { StatusPill } from "@/components/ui";
 import { DELIVERY_LABELS, PAYMENT_LABELS, formatXAF, waLink } from "@/lib/utils";
 
@@ -11,12 +12,26 @@ export const dynamic = "force-dynamic";
 
 const TRACK = ["placed", "processing", "ready", "out_for_delivery", "delivered"];
 
+function maskEmail(email: string): string {
+  const [local, domain] = email.split("@");
+  if (!local || !domain) return "your email";
+  return `${local[0]}***@${domain}`;
+}
+
+function maskPhone(phone: string): string {
+  const trimmed = phone.trim();
+  if (trimmed.length <= 4) return "your phone";
+  return `***${trimmed.slice(-4)}`;
+}
+
 export default async function OrderConfirmationPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ number: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { number } = await params;
+  const [{ number }, sp, user] = await Promise.all([params, searchParams, getCurrentUser()]);
   const order = (
     await db.select().from(orders).where(eq(orders.orderNumber, number.toUpperCase())).limit(1)
   )[0];
@@ -25,6 +40,21 @@ export default async function OrderConfirmationPage({
     db.select().from(orderItems).where(eq(orderItems.orderId, order.id)),
     getSettings(),
   ]);
+  const queryEmail = typeof sp.email === "string" ? sp.email.trim().toLowerCase() : "";
+  const canViewContact = Boolean(
+    (user && (canFulfilOrders(user.role) || (order.userId && order.userId === user.id))) ||
+      (queryEmail && order.guestEmail && queryEmail === order.guestEmail.trim().toLowerCase()),
+  );
+  const displayEmail = order.guestEmail
+    ? canViewContact
+      ? order.guestEmail
+      : maskEmail(order.guestEmail)
+    : "your email";
+  const displayPhone = order.guestPhone
+    ? canViewContact
+      ? order.guestPhone
+      : maskPhone(order.guestPhone)
+    : "your phone";
   const stage = TRACK.indexOf(order.status);
 
   return (
@@ -32,7 +62,7 @@ export default async function OrderConfirmationPage({
       <p className="eyebrow">Thank you</p>
       <h1 className="display mt-2 text-4xl">Your order is confirmed</h1>
       <p className="mt-4 text-sm leading-relaxed text-ink-soft">
-        We have sent a confirmation to {order.guestEmail} and a WhatsApp message to {order.guestPhone}.
+        We have sent a confirmation to {displayEmail} and a WhatsApp message to {displayPhone}.
         Please keep your order number: <strong>{order.orderNumber}</strong>.
       </p>
 
@@ -83,7 +113,7 @@ export default async function OrderConfirmationPage({
         <div className="card mt-6 bg-accent-soft/40 p-6">
           <h2 className="display text-xl">Keep track of this order</h2>
           <p className="mt-2 text-sm text-ink-soft">
-            Create an account with {order.guestEmail} and this order will appear in your history,
+            Create an account with {displayEmail} and this order will appear in your history,
             along with saved addresses and a wishlist.
           </p>
           <Link href={`/register?next=/account/orders`} className="btn btn-secondary btn-sm mt-4">

@@ -25,7 +25,15 @@ export function HeaderNav({
   locale: Locale;
 }) {
   const pathname = usePathname();
-  const [open, setOpen] = useState(false);
+  const [openAtPath, setOpenAtPath] = useState<string | null>(null);
+  const open = openAtPath === pathname;
+  const setOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    setOpenAtPath((prev) => {
+      const current = prev === pathname;
+      const resolved = typeof next === "function" ? next(current) : next;
+      return resolved ? pathname : null;
+    });
+  };
   const [scrolled, setScrolled] = useState(false);
 
   useEffect(() => {
@@ -34,10 +42,6 @@ export function HeaderNav({
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
-
-  useEffect(() => {
-    setOpen(false);
-  }, [pathname]);
 
   const backOffice = user && user.role !== "customer";
 

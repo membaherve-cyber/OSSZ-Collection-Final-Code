@@ -44,7 +44,10 @@ export default async function NotificationsPage() {
                 <div className="flex items-center gap-2">
                   <span className="chip text-[0.65rem] capitalize">{n.channel}</span>
                   {orderNumber ? (
-                    <Link href={`/admin/orders?status=`} className="text-xs text-accent link-underline">
+                    <Link
+                      href={n.orderId ? `/admin/orders/${n.orderId}` : "/admin/orders"}
+                      className="text-xs text-accent link-underline"
+                    >
                       {orderNumber}
                     </Link>
                   ) : null}

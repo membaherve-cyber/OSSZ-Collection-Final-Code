@@ -1,5 +1,11 @@
 import { redirect } from "next/navigation";
-import { canFulfilOrders, canManageCatalogue, getCurrentUser, isAdmin } from "@/lib/auth";
+import {
+  canFulfilOrders,
+  canManageCatalogue,
+  getCurrentUser,
+  getLoginRedirectUrl,
+  isAdmin,
+} from "@/lib/auth";
 
 /**
  * Page-level access control for the back office.
@@ -11,7 +17,7 @@ import { canFulfilOrders, canManageCatalogue, getCurrentUser, isAdmin } from "@/
  */
 export async function guardPage(area: "orders" | "catalogue" | "admin") {
   const user = await getCurrentUser();
-  if (!user) redirect("/login?next=/admin");
+  if (!user) redirect(await getLoginRedirectUrl("/admin"));
 
   const allowed =
     area === "orders"

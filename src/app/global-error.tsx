@@ -60,6 +60,8 @@ export default function GlobalError({
             Try again
           </button>
           <p style={{ marginTop: "1rem" }}>
+            {/* Intentional full reload outside the crashed App Router context */}
+            {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
             <a href="/?sw=reset" style={{ fontSize: "0.75rem", color: "#9b5f2f" }}>
               Reset the app and reload
             </a>

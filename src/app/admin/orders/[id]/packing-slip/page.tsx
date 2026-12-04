@@ -13,7 +13,9 @@ export const dynamic = "force-dynamic";
 export default async function PackingSlip({ params }: { params: Promise<{ id: string }> }) {
   await guardPage("orders");
   const { id } = await params;
-  const order = (await db.select().from(orders).where(eq(orders.id, Number(id))).limit(1))[0];
+  const numId = Number(id);
+  if (!Number.isInteger(numId) || numId <= 0) notFound();
+  const order = (await db.select().from(orders).where(eq(orders.id, numId)).limit(1))[0];
   if (!order) notFound();
   const [items, settings] = await Promise.all([
     db.select().from(orderItems).where(eq(orderItems.orderId, order.id)),
