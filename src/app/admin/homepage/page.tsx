@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { homeBlocks } from "@/db/schema";
 import { deleteHomeBlockAction, saveHomeBlockAction } from "@/lib/admin-actions";
 import { ActionForm } from "@/components/action-form";
+import { MediaUploader } from "@/components/media-uploader";
 
 import { guardPage } from "@/lib/guard";
 
@@ -35,7 +36,7 @@ export default async function HomepageBuilder() {
           <div><label className="label" htmlFor="eyebrow">Small label above</label><input id="eyebrow" name="eyebrow" className="field" /></div>
           <div><label className="label" htmlFor="heading">Heading</label><input id="heading" name="heading" className="field" /></div>
           <div className="sm:col-span-2"><label className="label" htmlFor="body">Text</label><textarea id="body" name="body" rows={2} className="field" /></div>
-          <div className="sm:col-span-2"><label className="label" htmlFor="imageUrl">Photo link</label><input id="imageUrl" name="imageUrl" className="field" /></div>
+          <div className="sm:col-span-2"><label className="label">Photo — upload from your computer</label><MediaUploader name="imageUrl" folder="/ossz/homepage-blocks/" kind="image" defaultUrl="" /></div>
           <div><label className="label" htmlFor="ctaLabel">Button text</label><input id="ctaLabel" name="ctaLabel" className="field" /></div>
           <div><label className="label" htmlFor="ctaHref">Button link</label><input id="ctaHref" name="ctaHref" defaultValue="/shop" className="field" /></div>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="isPublished" defaultChecked /> Show on the homepage</label>
@@ -61,7 +62,7 @@ export default async function HomepageBuilder() {
               <div><label className="label" htmlFor={`o${block.id}`}>Order</label><input id={`o${block.id}`} name="sortOrder" type="number" defaultValue={block.sortOrder} className="field" /></div>
               <div className="sm:col-span-2"><label className="label" htmlFor={`h${block.id}`}>Heading</label><input id={`h${block.id}`} name="heading" defaultValue={block.heading} className="field" /></div>
               <div className="sm:col-span-2"><label className="label" htmlFor={`b${block.id}`}>Text</label><textarea id={`b${block.id}`} name="body" rows={2} defaultValue={block.body} className="field" /></div>
-              <div className="sm:col-span-2"><label className="label" htmlFor={`i${block.id}`}>Photo link</label><input id={`i${block.id}`} name="imageUrl" defaultValue={block.imageUrl} className="field" /></div>
+              <div className="sm:col-span-2"><label className="label">Photo — upload from your computer</label><MediaUploader name="imageUrl" folder="/ossz/homepage-blocks/" kind="image" defaultUrl={block.imageUrl} /></div>
               <div><label className="label" htmlFor={`cl${block.id}`}>Button text</label><input id={`cl${block.id}`} name="ctaLabel" defaultValue={block.ctaLabel} className="field" /></div>
               <div><label className="label" htmlFor={`ch${block.id}`}>Button link</label><input id={`ch${block.id}`} name="ctaHref" defaultValue={block.ctaHref} className="field" /></div>
               <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="isPublished" defaultChecked={block.isPublished} /> Show on the homepage</label>

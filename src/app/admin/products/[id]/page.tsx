@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { categories, collections, productImages, productVariants, products } from "@/db/schema";
 import { saveProductAction, updateStockAction } from "@/lib/admin-actions";
 import { ActionForm } from "@/components/action-form";
+import { PhotosUploader } from "@/components/photos-uploader";
 
 import { guardPage } from "@/lib/guard";
 
@@ -74,8 +75,9 @@ export default async function EditProduct({ params }: { params: Promise<{ id: st
           <input id="seoDescription" name="seoDescription" defaultValue={product.seoDescription} className="field" />
         </div>
         <div className="sm:col-span-2">
-          <label className="label" htmlFor="photos">Photos — one link per line (leave blank to keep current)</label>
-          <textarea id="photos" name="photos" rows={3} defaultValue={images.map((i) => i.url).join("\n")} className="field" />
+          <label className="label">Photos — upload from your computer</label>
+          <PhotosUploader name="photos" folder="/ossz/products/" defaultValue={images.map((i) => i.url).join("\n")} />
+          <p className="mt-1 text-xs text-muted">The first photo is the primary (cover) image. Photos upload straight to ImageKit.</p>
         </div>
         <div>
           <label className="label" htmlFor="sizes">Add sizes</label>

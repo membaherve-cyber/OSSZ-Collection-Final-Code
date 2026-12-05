@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { categories, collections, productImages, productVariants, products } from "@/db/schema";
 import { deleteProductAction, saveProductAction } from "@/lib/admin-actions";
 import { ActionForm } from "@/components/action-form";
+import { PhotosUploader } from "@/components/photos-uploader";
 import { formatXAF } from "@/lib/utils";
 
 import { guardPage } from "@/lib/guard";
@@ -79,9 +80,9 @@ export default async function AdminProducts() {
             <input id="colours" name="colours" defaultValue="Obsidian, Ivory" className="field" />
           </div>
           <div className="sm:col-span-2">
-            <label className="label" htmlFor="photos">Photos — one image link per line</label>
-            <textarea id="photos" name="photos" rows={3} className="field" placeholder="https://…" />
-            <p className="mt-1 text-xs text-muted">Tip: add photos to the media library first, then paste their links here.</p>
+            <label className="label">Photos — upload from your computer</label>
+            <PhotosUploader name="photos" folder="/ossz/products/" />
+            <p className="mt-1 text-xs text-muted">The first photo is the primary (cover) image. Photos upload straight to ImageKit.</p>
           </div>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="isPublished" defaultChecked /> Visible on the site</label>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="isFeatured" /> Feature on the homepage</label>
