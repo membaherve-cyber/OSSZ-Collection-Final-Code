@@ -45,12 +45,11 @@ export default async function HomePage() {
       {/* Luxury White Automated Hero Slider */}
       <HeroSlider
         locale={locale}
-        eyebrow={pick(locale, hero?.eyebrow, hero?.eyebrowFr)}
-        heading={pick(locale, hero?.heading, hero?.headingFr) || "Bring Out The Class in You"}
-        body={pick(locale, hero?.body, hero?.bodyFr)}
+        heading=""
         ctaLabel={pick(locale, hero?.ctaLabel, hero?.ctaLabelFr) || t(locale, "home.shopAll")}
         ctaHref={hero?.ctaHref ?? "/shop"}
         bookLabel={t(locale, "home.bookCta")}
+        hideCopy
       />
 
       {/* New arrivals */}

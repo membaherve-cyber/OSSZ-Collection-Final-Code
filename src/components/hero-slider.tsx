@@ -93,6 +93,8 @@ export interface HeroSliderProps {
   ctaLabel: string;
   ctaHref: string;
   bookLabel: string;
+  /** Hides eyebrow, heading, body copy and the synced per-look detail block. */
+  hideCopy?: boolean;
 }
 
 type ProjectedPose = {
@@ -199,6 +201,7 @@ export function HeroSlider({
   ctaLabel,
   ctaHref,
   bookLabel,
+  hideCopy = false,
 }: HeroSliderProps) {
   const [active, setActive] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
@@ -372,52 +375,56 @@ export function HeroSlider({
       <div className="mx-auto grid min-h-[calc(100svh-112px)] w-full max-w-[1360px] items-center gap-6 px-5 py-6 sm:py-8 md:px-10 lg:min-h-[680px] lg:max-h-[860px] lg:grid-cols-12 lg:gap-6 lg:py-0">
         {/* Left minimal luxury editorial typography & primary CTA */}
         <div className="order-2 flex flex-col items-center text-center lg:order-1 lg:col-span-5 lg:items-start lg:py-14 lg:text-left">
-          <div className="rise flex items-center gap-3">
-            <span className="hidden h-px w-8 bg-accent/70 lg:inline-block" aria-hidden />
-            <p className="eyebrow text-accent">{resolvedEyebrow}</p>
-          </div>
+          {hideCopy ? null : (
+            <>
+              <div className="rise flex items-center gap-3">
+                <span className="hidden h-px w-8 bg-accent/70 lg:inline-block" aria-hidden />
+                <p className="eyebrow text-accent">{resolvedEyebrow}</p>
+              </div>
 
-          <h1 className="display rise delay-1 mt-4 max-w-xl text-3xl leading-[1.08] tracking-[-0.025em] text-ink sm:text-4xl lg:text-[3.35rem]">
-            {heading}
-          </h1>
+              <h1 className="display rise delay-1 mt-4 max-w-xl text-3xl leading-[1.08] tracking-[-0.025em] text-ink sm:text-4xl lg:text-[3.35rem]">
+                {heading}
+              </h1>
 
-          {body ? (
-            <p className="rise delay-2 mt-5 max-w-md text-sm leading-relaxed text-ink-soft sm:text-[0.95rem]">
-              {body}
-            </p>
-          ) : null}
+              {body ? (
+                <p className="rise delay-2 mt-5 max-w-md text-sm leading-relaxed text-ink-soft sm:text-[0.95rem]">
+                  {body}
+                </p>
+              ) : null}
 
-          {/* Synchronized active foreground model details */}
-          <div
-            className="rise delay-2 mt-7 w-full max-w-md border-t border-line/80 pt-5"
-            aria-live="polite"
-          >
-            <div className="relative min-h-[3.5rem]">
-              {HERO_MODELS.map((model, index) => {
-                const isCurrent = index === active;
-                return (
-                  <div
-                    key={model.id}
-                    aria-hidden={!isCurrent}
-                    className={`transition-opacity duration-500 ease-out ${
-                      isCurrent
-                        ? "relative opacity-100"
-                        : "pointer-events-none absolute inset-0 opacity-0"
-                    }`}
-                  >
-                    <p className="text-[0.68rem] font-medium tracking-[0.22em] uppercase text-muted">
-                      {fr ? `Silhouette ${model.lookNumber}` : `Look ${model.lookNumber}`}
-                      <span className="mx-2 text-line">·</span>
-                      <span className="text-ink">{fr ? model.titleFr : model.title}</span>
-                    </p>
-                    <p className="mt-1.5 text-xs leading-relaxed text-ink-soft">
-                      {fr ? model.captionFr : model.caption}
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+              {/* Synchronized active foreground model details */}
+              <div
+                className="rise delay-2 mt-7 w-full max-w-md border-t border-line/80 pt-5"
+                aria-live="polite"
+              >
+                <div className="relative min-h-[3.5rem]">
+                  {HERO_MODELS.map((model, index) => {
+                    const isCurrent = index === active;
+                    return (
+                      <div
+                        key={model.id}
+                        aria-hidden={!isCurrent}
+                        className={`transition-opacity duration-500 ease-out ${
+                          isCurrent
+                            ? "relative opacity-100"
+                            : "pointer-events-none absolute inset-0 opacity-0"
+                        }`}
+                      >
+                        <p className="text-[0.68rem] font-medium tracking-[0.22em] uppercase text-muted">
+                          {fr ? `Silhouette ${model.lookNumber}` : `Look ${model.lookNumber}`}
+                          <span className="mx-2 text-line">·</span>
+                          <span className="text-ink">{fr ? model.titleFr : model.title}</span>
+                        </p>
+                        <p className="mt-1.5 text-xs leading-relaxed text-ink-soft">
+                          {fr ? model.captionFr : model.caption}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
 
           {/* Primary & secondary CTAs */}
           <div className="rise delay-3 mt-7 flex flex-wrap items-center justify-center gap-3 lg:justify-start">
