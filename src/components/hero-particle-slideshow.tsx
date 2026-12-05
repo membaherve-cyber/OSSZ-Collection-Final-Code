@@ -22,18 +22,11 @@ const TRANSITION_DURATION_MS = 4200;
 /** Pre-build the next vanishing effect ahead of transition start for zero-flicker handoff. */
 const PRECOMPUTE_LEAD_MS = 750;
 
-type HeroPhoto = {
-  id: string;
-  src: string;
-  alt: string;
-  altFr: string;
-};
-
 /**
  * Exact, untouched original photographs supplied for the OSSZ hero slideshow.
  * Zero editing, cropping, recolouring, retouching, or re-compression.
  */
-const HERO_PHOTOS: readonly HeroPhoto[] = [
+const DEFAULT_HERO_PHOTOS: readonly HeroPhoto[] = [
   {
     id: "hero-agbada",
     src: "/catalogue/ossz-indigo-agbada-1.jpg",
@@ -62,12 +55,23 @@ const HERO_PHOTOS: readonly HeroPhoto[] = [
 
 type EnginePhase = "display" | "transitioning" | "reduced-crossfade";
 
+export interface HeroPhoto {
+  id: string;
+  src: string;
+  alt: string;
+  altFr: string;
+}
+
 export interface HeroParticleSlideshowProps {
   locale: Locale;
   ctaLabel: string;
   ctaHref: string;
   bookLabel: string;
+  /** Photos to display in the slideshow. Defaults to the original supplied set. */
+  photos?: ReadonlyArray<HeroPhoto>;
 }
+
+type HeroPhotos = ReadonlyArray<HeroPhoto>;
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -89,7 +93,9 @@ export function HeroParticleSlideshow({
   ctaLabel,
   ctaHref,
   bookLabel,
+  photos,
 }: HeroParticleSlideshowProps) {
+  const heroPhotos: HeroPhotos = photos && photos.length > 0 ? photos : DEFAULT_HERO_PHOTOS;
   const [activeIndex, setActiveIndex] = useState(0);
   const [canvasVisible, setCanvasVisible] = useState(false);
 
@@ -110,7 +116,7 @@ export function HeroParticleSlideshow({
     let cssH = container.clientHeight || 700;
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-    const loadedImgs: HTMLImageElement[] = HERO_PHOTOS.map((photo) => {
+    const loadedImgs: HTMLImageElement[] = heroPhotos.map((photo) => {
       const img = new window.Image();
       img.decoding = "async";
       img.src = photo.src;
@@ -191,7 +197,7 @@ export function HeroParticleSlideshow({
 
     const startTransition = (now: number): boolean => {
       const fromImg = loadedImgs[currentIdx];
-      const toIdx = (currentIdx + 1) % HERO_PHOTOS.length;
+      const toIdx = (currentIdx + 1) % heroPhotos.length;
       const toImg = loadedImgs[toIdx];
 
       if (
@@ -383,7 +389,7 @@ export function HeroParticleSlideshow({
   }, []);
 
   const fr = locale === "fr";
-  const current = HERO_PHOTOS[activeIndex];
+  const current = heroPhotos[activeIndex] ?? heroPhotos[0];
 
   return (
     <section
@@ -456,11 +462,11 @@ export function HeroParticleSlideshow({
           className="mt-6 flex items-center gap-2"
           aria-label={
             fr
-              ? `Image ${activeIndex + 1} sur ${HERO_PHOTOS.length}`
-              : `Slide ${activeIndex + 1} of ${HERO_PHOTOS.length}`
+              ? `Image ${activeIndex + 1} sur ${heroPhotos.length}`
+              : `Slide ${activeIndex + 1} of ${heroPhotos.length}`
           }
         >
-          {HERO_PHOTOS.map((photo, idx) => (
+          {heroPhotos.map((photo, idx) => (
             <span
               key={photo.id}
               aria-current={idx === activeIndex ? "true" : undefined}

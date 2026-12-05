@@ -318,6 +318,18 @@ export const homeBlocks = pgTable("home_blocks", {
   isPublished: boolean("is_published").notNull().default(true),
 });
 
+
+export const heroPhotos = pgTable("hero_photos", {
+  id: serial("id").primaryKey(),
+  url: text("url").notNull(),
+  alt: text("alt").notNull().default(""),
+  altFr: text("alt_fr").notNull().default(""),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("hero_photos_sort_idx").on(table.sortOrder),
+]);
+
 export const lookbookItems = pgTable("lookbook_items", {
   id: serial("id").primaryKey(),
   title: text("title").notNull().default(""),

@@ -2,7 +2,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { asc, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { collections, homeBlocks, journalPosts, lookbookItems } from "@/db/schema";
+import { collections, homeBlocks, heroPhotos, journalPosts, lookbookItems } from "@/db/schema";
 import { listProducts } from "@/lib/store";
 import { ProductGrid } from "@/components/product-grid";
 import { SectionHead } from "@/components/ui";
@@ -33,6 +33,12 @@ export default async function HomePage() {
       .limit(2),
   ]);
 
+  const heroPhotosRows = await db
+    .select()
+    .from(heroPhotos)
+    .orderBy(asc(heroPhotos.sortOrder), asc(heroPhotos.id))
+    .catch(() => [] as Array<typeof heroPhotos.$inferSelect>);
+
   const newArrivalsShown = newArrivals.slice(0, 4);
   const newArrivalIds = new Set(newArrivalsShown.map((p) => p.id));
   const featuredShown = featured.filter((p) => !newArrivalIds.has(p.id)).slice(0, 4);
@@ -49,6 +55,12 @@ export default async function HomePage() {
         ctaLabel={pick(locale, hero?.ctaLabel, hero?.ctaLabelFr) || t(locale, "home.shopAll")}
         ctaHref={hero?.ctaHref ?? "/shop"}
         bookLabel={t(locale, "home.bookCta")}
+        photos={heroPhotosRows.map((row) => ({
+          id: String(row.id),
+          src: row.url,
+          alt: row.alt,
+          altFr: row.altFr,
+        }))}
       />
 
       {/* New arrivals */}
