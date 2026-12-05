@@ -13,11 +13,13 @@
     "predev": "node scripts/ensure-upload-dirs.mjs"
   },
   "dependencies": {
+    "@imagekit/nodejs": "^7.15.0",
     "@radix-ui/react-dialog": "^1.3.1",
     "@radix-ui/react-label": "^2.1.17",
     "@radix-ui/react-separator": "^1.2.0",
     "@radix-ui/react-slot": "^1.5.0",
     "@radix-ui/react-tooltip": "^1.4.1",
+    "@types/nodemailer": "^8.0.2",
     "axe-core": "^4.14.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
@@ -25,6 +27,7 @@
     "drizzle-orm": "0.45.2",
     "lucide-react": "^1.87.0",
     "next": "^16.5.0",
+    "nodemailer": "^10.6.3",
     "pg": "8.20.0",
     "playwright-core": "^1.65.2",
     "react": "19.2.6",

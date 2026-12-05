@@ -1,10 +1,16 @@
 "use client";
 
 import { useRef } from "react";
+import { parseVideoLink } from "@/lib/social-video";
+import { SocialVideoEmbed } from "@/components/social-video-embed";
 
 /**
- * Lookbook video tile — plays a muted loop inline, unmutes on hover, and
- * opens a fullscreen lightbox (with sound + native controls) when clicked.
+ * Lookbook video tile:
+ * - For uploaded ImageKit / direct MP4, WebM, MOV videos: plays a muted loop
+ *   inline, unmutes on hover, and opens a fullscreen lightbox with controls.
+ * - For social video links (YouTube/Shorts, Facebook/Reels, Instagram Posts/Reels,
+ *   TikTok standard & short links, Vimeo): renders a reliable responsive embed
+ *   or link card without hanging the page.
  */
 export function LookbookVideo({
   src,
@@ -25,6 +31,25 @@ export function LookbookVideo({
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
+
+  const parsed = parseVideoLink(src);
+
+  if (parsed && !parsed.isDirectVideo) {
+    return (
+      <figure className={`overflow-hidden ${className}`}>
+        <SocialVideoEmbed url={parsed.originalUrl} poster={poster} title={title} />
+        {title || caption ? (
+          <figcaption className="mt-2 text-xs text-muted">
+            {title ? <span className="block font-medium text-ink">{title}</span> : null}
+            {caption ? <span className="block">{caption}</span> : null}
+          </figcaption>
+        ) : null}
+      </figure>
+    );
+  }
+
+  const videoSrc = parsed?.originalUrl || src;
+  const resolvedPoster = poster || parsed?.thumbnailUrl || undefined;
 
   function openLightbox() {
     dialogRef.current?.showModal();
@@ -54,8 +79,8 @@ export function LookbookVideo({
       >
         <video
           ref={videoRef}
-          src={src}
-          poster={poster ?? undefined}
+          src={videoSrc}
+          poster={resolvedPoster}
           className="h-full w-full object-cover"
           style={{ aspectRatio: "3 / 4" }}
           autoPlay={autoPlay}
@@ -95,8 +120,8 @@ export function LookbookVideo({
             ✕
           </button>
           <video
-            src={src}
-            poster={poster ?? undefined}
+            src={videoSrc}
+            poster={resolvedPoster}
             className="max-h-[85vh] w-auto max-w-full bg-black"
             controls
             autoPlay

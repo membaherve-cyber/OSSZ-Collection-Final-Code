@@ -8,6 +8,7 @@ import { listProducts } from "@/lib/store";
 import { ProductGrid } from "@/components/product-grid";
 import { getLocale } from "@/lib/locale-server";
 import { t, pick } from "@/lib/i18n-pages";
+import { SocialVideoEmbed } from "@/components/social-video-embed";
 
 export const dynamic = "force-dynamic";
 
@@ -38,6 +39,11 @@ export default async function CollectionPage({ params }: { params: Promise<{ slu
         </div>
       </section>
       <div className="wrap py-14">
+        {collection.videoUrl ? (
+          <div className="mb-12 max-w-3xl">
+            <SocialVideoEmbed url={collection.videoUrl} poster={collection.coverImage} title={collection.name} />
+          </div>
+        ) : null}
         <p className="text-xs tracking-[0.14em] uppercase text-muted">{products.length} {products.length === 1 ? t(locale, "shop.piece") : t(locale, "shop.pieces")}</p>
         <div className="mt-8">
           <ProductGrid products={products} priorityCount={4} />

@@ -1,4 +1,3 @@
-import Link from "next/link";
 import type { ReactNode } from "react";
 import { redirect } from "next/navigation";
 import {
@@ -9,9 +8,8 @@ import {
   getLoginRedirectUrl,
   isAdmin,
 } from "@/lib/auth";
-import { SignOutButton } from "@/components/auth-forms";
 import { AdminBack } from "@/components/admin-back";
-import { AdminNavLink } from "@/components/admin-nav-link";
+import { AdminSidebar, type AdminNavGroup } from "@/components/admin/admin-sidebar";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +18,7 @@ export default async function AdminLayout({ children }: { children: ReactNode })
   if (!user) redirect(await getLoginRedirectUrl("/admin"));
   if (!canEnterBackOffice(user.role)) redirect("/account");
 
-  const groups: Array<{ title: string; links: Array<[string, string]> }> = [];
+  const groups: AdminNavGroup[] = [];
 
   if (canFulfilOrders(user.role)) {
     groups.push({
@@ -63,32 +61,19 @@ export default async function AdminLayout({ children }: { children: ReactNode })
   }
 
   return (
-    <div className="min-h-screen bg-canvas">
-      <div className="wrap grid gap-8 py-8 lg:grid-cols-[230px_1fr]">
-        <aside className="lg:sticky lg:top-28 lg:self-start">
-          <p className="eyebrow">Back office</p>
-          <p className="display mt-1 text-xl">{user.fullName || user.email}</p>
-          <p className="mt-1 text-xs tracking-[0.14em] uppercase text-accent">{user.role}</p>
-          <nav className="mt-6 space-y-6 text-sm">
-            {groups.map((group) => (
-              <div key={group.title}>
-                <p className="eyebrow">{group.title}</p>
-                <div className="mt-2 flex flex-col">
-                  {group.links.map(([href, label]) => (
-                    <AdminNavLink key={href} href={href} label={label} />
-                  ))}
-                </div>
-              </div>
-            ))}
-          </nav>
-          <div className="mt-6 flex flex-col gap-2 text-xs">
-            <Link href="/" className="text-muted link-underline">View the live site →</Link>
-            <div><SignOutButton className="text-muted link-underline" /></div>
+    <div className="admin-shell min-h-screen bg-canvas">
+      <div className="mx-auto flex w-full max-w-[1440px] flex-col lg:flex-row lg:items-start lg:gap-8 lg:px-8 lg:py-8">
+        <AdminSidebar
+          groups={groups}
+          userName={user.fullName || user.email}
+          userEmail={user.email}
+          userRole={user.role}
+        />
+        <section className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-0 lg:py-1">
+          <div className="mx-auto max-w-[1140px]">
+            <AdminBack />
+            {children}
           </div>
-        </aside>
-        <section className="min-w-0">
-          <AdminBack />
-          {children}
         </section>
       </div>
     </div>

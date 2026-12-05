@@ -100,6 +100,7 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
         <ProductGallery
           images={data.images.map((i) => ({ id: i.id, url: i.url, altText: i.altText }))}
           name={pname}
+          videoUrl={data.product.videoUrl}
         />
 
         <div className="lg:sticky lg:top-32 lg:self-start">

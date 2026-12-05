@@ -5,7 +5,7 @@ import { db } from "@/db";
 import { categories, collections, productImages, productVariants, products } from "@/db/schema";
 import { saveProductAction, updateStockAction } from "@/lib/admin-actions";
 import { ActionForm } from "@/components/action-form";
-import { PhotosUploader } from "@/components/photos-uploader";
+import { ProductMediaManager } from "@/components/admin/product-media-manager";
 
 import { guardPage } from "@/lib/guard";
 
@@ -74,11 +74,10 @@ export default async function EditProduct({ params }: { params: Promise<{ id: st
           <label className="label" htmlFor="seoDescription">Share description (SEO)</label>
           <input id="seoDescription" name="seoDescription" defaultValue={product.seoDescription} className="field" />
         </div>
-        <div className="sm:col-span-2">
-          <label className="label">Photos — upload from your computer</label>
-          <PhotosUploader name="photos" folder="/ossz/products/" defaultValue={images.map((i) => i.url).join("\n")} />
-          <p className="mt-1 text-xs text-muted">The first photo is the primary (cover) image. Photos upload straight to ImageKit.</p>
-        </div>
+        <ProductMediaManager
+          initialImages={images.map((i) => i.url)}
+          initialVideoUrl={product.videoUrl}
+        />
         <div>
           <label className="label" htmlFor="sizes">Add sizes</label>
           <input id="sizes" name="sizes" className="field" placeholder="XL" />

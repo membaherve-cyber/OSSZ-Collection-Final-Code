@@ -62,6 +62,7 @@ export const collections = pgTable("collections", {
   slug: text("slug").notNull().unique(),
   description: text("description").notNull().default(""),
   coverImage: text("cover_image").notNull().default(""),
+  videoUrl: text("video_url").notNull().default(""),
   season: text("season").notNull().default(""),
   nameFr: text("name_fr").notNull().default(""),
   descriptionFr: text("description_fr").notNull().default(""),
@@ -88,6 +89,7 @@ export const products = pgTable("products", {
   isPublished: boolean("is_published").notNull().default(true),
   isFeatured: boolean("is_featured").notNull().default(false),
   popularity: integer("popularity").notNull().default(0),
+  videoUrl: text("video_url").notNull().default(""),
   seoTitle: text("seo_title").notNull().default(""),
   seoDescription: text("seo_description").notNull().default(""),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -131,6 +133,20 @@ export const media = pgTable("media", {
   altText: text("alt_text").notNull().default(""),
   tags: text("tags").notNull().default(""),
   uploadedBy: integer("uploaded_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Tracks ImageKit delivery URL -> fileId mappings so replaced or removed media
+ * can be deleted safely on ImageKit ONLY after DB persistence succeeds and zero
+ * other records still reference the URL.
+ */
+export const imagekitAssets = pgTable("imagekit_assets", {
+  id: serial("id").primaryKey(),
+  url: text("url").notNull().unique(),
+  fileId: text("file_id").notNull(),
+  folder: text("folder").notNull().default(""),
+  mediaType: text("media_type").notNull().default("image"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -270,6 +286,7 @@ export const journalPosts = pgTable("journal_posts", {
   excerpt: text("excerpt").notNull().default(""),
   body: text("body").notNull().default(""),
   coverImage: text("cover_image").notNull().default(""),
+  videoUrl: text("video_url").notNull().default(""),
   titleFr: text("title_fr").notNull().default(""),
   excerptFr: text("excerpt_fr").notNull().default(""),
   bodyFr: text("body_fr").notNull().default(""),
@@ -290,6 +307,7 @@ export const homeBlocks = pgTable("home_blocks", {
   heading: text("heading").notNull().default(""),
   body: text("body").notNull().default(""),
   imageUrl: text("image_url").notNull().default(""),
+  videoUrl: text("video_url").notNull().default(""),
   ctaLabel: text("cta_label").notNull().default(""),
   eyebrowFr: text("eyebrow_fr").notNull().default(""),
   headingFr: text("heading_fr").notNull().default(""),
@@ -404,6 +422,9 @@ export const notifications = pgTable("notifications", {
   id: serial("id").primaryKey(),
   orderId: integer("order_id").references(() => orders.id, { onDelete: "cascade" }),
   appointmentId: integer("appointment_id").references(() => appointments.id, { onDelete: "cascade" }),
+  contactMessageId: integer("contact_message_id").references(() => contactMessages.id, { onDelete: "set null" }),
+  // order_confirmation | delivery_update | appointment | contact_reply | general
+  messageType: text("message_type").notNull().default("general"),
   // email | whatsapp | sms
   channel: text("channel").notNull().default("email"),
   recipient: text("recipient").notNull().default(""),
@@ -411,6 +432,7 @@ export const notifications = pgTable("notifications", {
   body: text("body").notNull().default(""),
   // queued | sent | failed
   status: text("status").notNull().default("queued"),
+  isArchived: boolean("is_archived").notNull().default(false),
   error: text("error").notNull().default(""),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

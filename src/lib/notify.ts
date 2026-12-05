@@ -1,3 +1,4 @@
+import nodemailer from "nodemailer";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { notifications, orders, orderItems } from "@/db/schema";
@@ -5,52 +6,180 @@ import { getSettings } from "@/lib/store";
 import { DELIVERY_LABELS, STATUS_LABELS, formatXAF, waLink } from "@/lib/utils";
 
 /**
- * Transactional messaging (§5, §12.2).
+ * Transactional messaging & archive (§5, §12.2).
  *
- * Every message is written to `notifications` first, then delivery is
- * attempted. If no provider key is configured the row stays queued rather than
- * failing — staff can still see exactly what should go out, and the WhatsApp
- * deep link on the order page lets them send it by hand. This keeps the shop
- * usable before the business has signed up with a provider.
+ * Every outgoing message is recorded in `notifications` (serving as the
+ * customer message archive). Email delivery supports:
+ *   1. Namecheap Stellar Plus SMTP (via MAIL_* or SMTP_* environment vars)
+ *   2. Resend HTTP API fallback (when RESEND_API_KEY is configured)
+ *   3. Queued fallback (when no mail provider credentials are configured)
  */
 
 type Channel = "email" | "whatsapp" | "sms";
+export type MessageType =
+  | "order_confirmation"
+  | "delivery_update"
+  | "appointment"
+  | "contact_reply"
+  | "general";
+
+export type SendEmailResult = {
+  ok: boolean;
+  queued: boolean;
+  status: "sent" | "queued" | "failed";
+  error?: string;
+  notificationId?: number;
+  provider: "smtp" | "resend" | "queued";
+};
+
+function getSmtpConfig() {
+  const host = (process.env.MAIL_HOST || process.env.SMTP_HOST || "").trim();
+  const user = (process.env.MAIL_USERNAME || process.env.SMTP_USER || "").trim();
+  const pass = (process.env.MAIL_PASSWORD || process.env.SMTP_PASS || "").trim();
+  const portRaw = Number(process.env.MAIL_PORT || process.env.SMTP_PORT || 465);
+  const port = Number.isInteger(portRaw) && portRaw > 0 ? portRaw : 465;
+  const enc = (process.env.MAIL_ENCRYPTION || "").trim().toLowerCase();
+  const secure =
+    process.env.SMTP_SECURE === "true" ||
+    enc === "ssl" ||
+    enc === "smtps" ||
+    (enc !== "tls" && enc !== "starttls" && port === 465);
+
+  const fromAddr = (
+    process.env.MAIL_FROM_ADDRESS ||
+    process.env.SMTP_FROM ||
+    user ||
+    "hello@osszcollection.com"
+  ).trim();
+  const fromName = (process.env.MAIL_FROM_NAME || "OSSZ Collections").trim();
+  const from = fromAddr.includes("<") ? fromAddr : `${fromName} <${fromAddr}>`;
+
+  return {
+    configured: Boolean(host && user && pass),
+    host,
+    port,
+    secure,
+    user,
+    pass,
+    from,
+  };
+}
+
+export function isSmtpConfigured(): boolean {
+  return getSmtpConfig().configured;
+}
 
 async function record(row: {
   orderId?: number | null;
   appointmentId?: number | null;
+  contactMessageId?: number | null;
+  messageType?: MessageType;
   channel: Channel;
   recipient: string;
   subject: string;
   body: string;
   status: string;
   error?: string;
-}) {
-  await db.insert(notifications).values({
-    orderId: row.orderId ?? null,
-    appointmentId: row.appointmentId ?? null,
-    channel: row.channel,
-    recipient: row.recipient,
-    subject: row.subject,
-    body: row.body,
-    status: row.status,
-    error: row.error ?? "",
-  });
+}): Promise<number | undefined> {
+  const inserted = await db
+    .insert(notifications)
+    .values({
+      orderId: row.orderId ?? null,
+      appointmentId: row.appointmentId ?? null,
+      contactMessageId: row.contactMessageId ?? null,
+      messageType: row.messageType ?? "general",
+      channel: row.channel,
+      recipient: row.recipient,
+      subject: row.subject,
+      body: row.body,
+      status: row.status,
+      isArchived: false,
+      error: row.error ?? "",
+    })
+    .returning({ id: notifications.id });
+  return inserted[0]?.id;
 }
 
-/** Sends through Resend when RESEND_API_KEY is present; queues otherwise. */
+/** Sends through configured Namecheap SMTP or Resend; queues cleanly otherwise. */
 export async function sendEmail(opts: {
   to: string;
   subject: string;
   body: string;
+  replyTo?: string;
   orderId?: number | null;
   appointmentId?: number | null;
-}) {
-  const key = process.env.RESEND_API_KEY;
-  if (!key) {
-    await record({ ...opts, recipient: opts.to, channel: "email", status: "queued" });
-    return { ok: false, queued: true };
+  contactMessageId?: number | null;
+  messageType?: MessageType;
+}): Promise<SendEmailResult> {
+  const smtp = getSmtpConfig();
+
+  // 1. Namecheap Stellar Plus / cPanel SMTP (UTF-8, strict 15s timeouts)
+  if (smtp.configured) {
+    try {
+      const transporter = nodemailer.createTransport({
+        host: smtp.host,
+        port: smtp.port,
+        secure: smtp.secure,
+        auth: {
+          user: smtp.user,
+          pass: smtp.pass,
+        },
+        connectionTimeout: 15_000,
+        greetingTimeout: 15_000,
+        socketTimeout: 15_000,
+      });
+
+      await transporter.sendMail({
+        from: smtp.from,
+        to: opts.to,
+        replyTo: opts.replyTo,
+        subject: opts.subject,
+        text: opts.body,
+        encoding: "utf-8",
+      });
+
+      const notificationId = await record({
+        ...opts,
+        recipient: opts.to,
+        channel: "email",
+        status: "sent",
+        error: "",
+      });
+      return { ok: true, queued: false, status: "sent", notificationId, provider: "smtp" };
+    } catch (error) {
+      const safeErr = (error instanceof Error ? error.message : String(error))
+        .replace(smtp.pass, "***")
+        .slice(0, 200);
+      const notificationId = await record({
+        ...opts,
+        recipient: opts.to,
+        channel: "email",
+        status: "failed",
+        error: safeErr,
+      });
+      return {
+        ok: false,
+        queued: false,
+        status: "failed",
+        error: "SMTP email delivery failed. Please verify your Namecheap SMTP settings.",
+        notificationId,
+        provider: "smtp",
+      };
+    }
   }
+
+  // 2. Existing Resend API fallback if configured
+  const key = process.env.RESEND_API_KEY?.trim();
+  if (!key) {
+    const notificationId = await record({
+      ...opts,
+      recipient: opts.to,
+      channel: "email",
+      status: "queued",
+    });
+    return { ok: false, queued: true, status: "queued", notificationId, provider: "queued" };
+  }
+
   try {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -61,24 +190,42 @@ export async function sendEmail(opts: {
         subject: opts.subject,
         text: opts.body,
       }),
+      signal: AbortSignal.timeout(15_000),
     });
-    await record({
+    const status = res.ok ? "sent" : "failed";
+    const errText = res.ok ? "" : `HTTP ${res.status}`;
+    const notificationId = await record({
       ...opts,
       recipient: opts.to,
       channel: "email",
-      status: res.ok ? "sent" : "failed",
-      error: res.ok ? "" : `HTTP ${res.status}`,
+      status,
+      error: errText,
     });
-    return { ok: res.ok, queued: false };
+    return {
+      ok: res.ok,
+      queued: false,
+      status,
+      error: res.ok ? undefined : errText,
+      notificationId,
+      provider: "resend",
+    };
   } catch (error) {
-    await record({
+    const errText = String(error).slice(0, 200);
+    const notificationId = await record({
       ...opts,
       recipient: opts.to,
       channel: "email",
       status: "failed",
-      error: String(error).slice(0, 200),
+      error: errText,
     });
-    return { ok: false, queued: false };
+    return {
+      ok: false,
+      queued: false,
+      status: "failed",
+      error: errText,
+      notificationId,
+      provider: "resend",
+    };
   }
 }
 
@@ -90,15 +237,20 @@ export async function sendEmail(opts: {
 export async function queueWhatsApp(opts: {
   to: string;
   body: string;
+  subject?: string;
   orderId?: number | null;
   appointmentId?: number | null;
+  contactMessageId?: number | null;
+  messageType?: MessageType;
 }) {
   await record({
     orderId: opts.orderId,
     appointmentId: opts.appointmentId,
+    contactMessageId: opts.contactMessageId,
+    messageType: opts.messageType ?? "general",
     channel: "whatsapp",
     recipient: opts.to,
-    subject: "",
+    subject: opts.subject ?? "",
     body: opts.body,
     status: "queued",
   });
@@ -180,6 +332,7 @@ export async function notifyOrderPlaced(orderId: number) {
     subject: `Your OSSZ order ${order.orderNumber} — ${formatXAF(order.total)}`,
     body: emailBody,
     orderId,
+    messageType: "order_confirmation",
   });
 
   // ── WhatsApp message to customer (detailed) ───────────────────────────
@@ -211,8 +364,10 @@ export async function notifyOrderPlaced(orderId: number) {
 
     await queueWhatsApp({
       to: order.guestPhone,
+      subject: `Order confirmation ${order.orderNumber}`,
       body: waBody,
       orderId,
+      messageType: "order_confirmation",
     });
   }
 
@@ -237,8 +392,10 @@ export async function notifyOrderPlaced(orderId: number) {
 
   await queueWhatsApp({
     to: settings.whatsapp_number,
+    subject: `Team alert: order ${order.orderNumber}`,
     body: teamBody,
     orderId,
+    messageType: "order_confirmation",
   });
 
   // ── Email copy to OSSZ team ───────────────────────────────────────────
@@ -247,6 +404,7 @@ export async function notifyOrderPlaced(orderId: number) {
     subject: `🛒 New order ${order.orderNumber} — ${formatXAF(order.total)}`,
     body: teamBody,
     orderId,
+    messageType: "order_confirmation",
   });
 }
 
@@ -261,13 +419,16 @@ export async function notifyOrderStatus(orderId: number, status: string) {
     subject: `OSSZ order ${order.orderNumber} — ${STATUS_LABELS[status] ?? status}`,
     body: `Dear ${order.customerName},\n\n${line}\n\nOrder ${order.orderNumber}\nhttps://osszcollections.cm/order/${order.orderNumber}\n\nWith warm regards,\nOSSZ Collections`,
     orderId,
+    messageType: "delivery_update",
   });
 
   if (order.guestPhone) {
     await queueWhatsApp({
       to: order.guestPhone,
+      subject: `Delivery update ${order.orderNumber}`,
       body: `OSSZ Collections — order ${order.orderNumber}: ${line}`,
       orderId,
+      messageType: "delivery_update",
     });
   }
 }
@@ -298,23 +459,33 @@ export async function notifyAppointment(opts: {
       subject: `OSSZ appointment ${opts.reference}`,
       body,
       appointmentId: opts.appointmentId,
+      messageType: "appointment",
     });
   } else {
-    await queueWhatsApp({ to: opts.contact, body, appointmentId: opts.appointmentId });
+    await queueWhatsApp({
+      to: opts.contact,
+      subject: `Appointment ${opts.reference}`,
+      body,
+      appointmentId: opts.appointmentId,
+      messageType: "appointment",
+    });
   }
 
   // 2. Forward a copy to the OSSZ team WhatsApp number (backoffice alert)
   const teamBody = `📅 New appointment ${opts.reference}\n\nName: ${opts.name}\nContact: ${opts.contact}\nWhen: ${opts.when}\nStatus: ${opts.kind}\n\nPlease confirm in the backoffice.`;
   const waLink = await queueWhatsApp({
     to: settings.whatsapp_number,
+    subject: `Appointment alert ${opts.reference}`,
     body: teamBody,
     appointmentId: opts.appointmentId,
+    messageType: "appointment",
   });
 
   // 3. Send a copy of the appointment to the OSSZ email address
   await sendEmail({
     to: settings.contact_email || "info@osszcollection.com",
     subject: `New appointment request ${opts.reference} — ${opts.name}`,
+    messageType: "appointment",
     body: [
       `New appointment request`,
       ``,

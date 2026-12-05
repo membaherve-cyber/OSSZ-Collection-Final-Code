@@ -1,119 +1,262 @@
-/**
- * Server-side ImageKit helper.
- *
- * The private API key lives only in `.env` and is used exclusively here — never
- * in browser code, API responses, or logs. Uploads go to a per-section folder
- * with a unique filename so existing media is never overwritten. The file is
- * uploaded directly from the server before anything is persisted to the
- * database; no copy of the file is kept on the host.
- */
 import { randomBytes } from "node:crypto";
+import ImageKit, { toFile } from "@imagekit/nodejs";
+import { eq, inArray } from "drizzle-orm";
+import { db } from "@/db";
+import {
+  collections,
+  homeBlocks,
+  imagekitAssets,
+  journalPosts,
+  lookbookItems,
+  media,
+  productImages,
+  products,
+} from "@/db/schema";
+import { deriveImageKitVideoPoster } from "@/lib/social-video";
 
-export const IMAGEKIT_FOLDERS = [
-  "/ossz/products/",
-  "/ossz/lookbook/",
-  "/ossz/collections/",
-  "/ossz/journal/",
-  "/ossz/homepage-blocks/",
+/**
+ * Server-only ImageKit SDK integration for OSSZ Collections.
+ *
+ * - Keeps IMAGEKIT_PRIVATE_KEY strictly server-side (never returned to clients or logs).
+ * - Organizes uploads into `/ossz/{section}/` with unique filenames.
+ * - Transfers files directly in memory to ImageKit — zero permanent disk storage
+ *   on Namecheap shared hosting.
+ * - Tracks uploaded URL -> fileId in `imagekit_assets` so replaced/deleted media
+ *   is cleaned up ONLY after DB persistence succeeds and zero other records still
+ *   reference the URL.
+ */
+
+export const ALLOWED_IMAGEKIT_FOLDERS = [
+  "products",
+  "lookbook",
+  "collections",
+  "journal",
+  "homepage-blocks",
 ] as const;
 
-export type ImageKitFolder = (typeof IMAGEKIT_FOLDERS)[number];
+export type ImageKitFolder = (typeof ALLOWED_IMAGEKIT_FOLDERS)[number];
 
-export function isImageKitFolder(raw: string): raw is ImageKitFolder {
-  return (IMAGEKIT_FOLDERS as readonly string[]).includes(raw);
+export function isImageKitFolder(value: string): value is ImageKitFolder {
+  return (ALLOWED_IMAGEKIT_FOLDERS as readonly string[]).includes(value);
 }
 
 export type ImageKitUploadResult = {
   url: string;
-  thumbnailUrl: string;
   fileId: string;
   name: string;
+  folder: string;
+  mediaType: "image" | "video";
+  posterUrl: string | null;
+  width: number | null;
+  height: number | null;
+  size: number;
+  storage: "imagekit";
 };
 
-function requiredEnv(name: string): string {
-  const v = process.env[name];
-  if (!v) {
-    throw new Error(`IMAGEKIT environment is not configured (${name} missing).`);
-  }
-  return v;
-}
+let cachedClient: ImageKit | null = null;
+let cachedPrivateKey = "";
 
 export function isImageKitConfigured(): boolean {
-  return Boolean(process.env.IMAGEKIT_PUBLIC_KEY && process.env.IMAGEKIT_PRIVATE_KEY && process.env.IMAGEKIT_URL_ENDPOINT);
+  return Boolean(process.env.IMAGEKIT_PRIVATE_KEY?.trim());
 }
 
-/** Unique filename derived from the real (validated) file name. */
-export function uniqueMediaFileName(originalName: string, fallbackExt: string): string {
-  const base = originalName
-    .replace(/\.[^.]+$/, "")
+function getClient(): ImageKit {
+  const privateKey = process.env.IMAGEKIT_PRIVATE_KEY?.trim() ?? "";
+  if (!privateKey) {
+    throw new Error("ImageKit is not configured on this server (missing IMAGEKIT_PRIVATE_KEY).");
+  }
+  if (!cachedClient || cachedPrivateKey !== privateKey) {
+    cachedClient = new ImageKit({
+      privateKey,
+      maxRetries: 1,
+    });
+    cachedPrivateKey = privateKey;
+  }
+  return cachedClient;
+}
+
+function sanitizeBaseName(originalName: string): string {
+  const withoutExt = originalName.replace(/\.[^/.]+$/, "");
+  const clean = withoutExt
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 48) || "media";
-  return `${base}-${randomBytes(8).toString("hex")}${fallbackExt}`;
+    .slice(0, 40);
+  return clean || "media";
+}
+
+export async function uploadBufferToImageKit(params: {
+  buffer: Buffer;
+  originalName: string;
+  ext: string;
+  mimeType: string;
+  folder: ImageKitFolder;
+  mediaType: "image" | "video";
+}): Promise<ImageKitUploadResult> {
+  const client = getClient();
+  const folderPath = `/ossz/${params.folder}/`;
+  const uniqueName = `${Date.now()}-${randomBytes(4).toString("hex")}-${sanitizeBaseName(params.originalName)}${params.ext}`;
+
+  const uploadable = await toFile(params.buffer, uniqueName, {
+    type: params.mimeType,
+  });
+
+  const timeoutMs = params.mediaType === "video" ? 110_000 : 45_000;
+
+  const uploaded = await client.files.upload(
+    {
+      file: uploadable,
+      fileName: uniqueName,
+      folder: folderPath,
+      useUniqueFileName: true,
+      tags: ["ossz", params.folder, params.mediaType],
+    },
+    { timeout: timeoutMs },
+  );
+
+  const deliveryUrl = uploaded.url?.trim() ?? "";
+  const fileId = uploaded.fileId?.trim() ?? "";
+  if (!deliveryUrl || !fileId) {
+    throw new Error("ImageKit returned an incomplete upload response.");
+  }
+
+  // Persist URL -> fileId mapping for safe replacement cleanup later
+  try {
+    await db
+      .insert(imagekitAssets)
+      .values({
+        url: deliveryUrl,
+        fileId,
+        folder: folderPath,
+        mediaType: params.mediaType,
+      })
+      .onConflictDoUpdate({
+        target: imagekitAssets.url,
+        set: { fileId, folder: folderPath, mediaType: params.mediaType },
+      });
+  } catch (err) {
+    console.warn("[ossz] Could not record imagekit_assets metadata:", (err as Error).message);
+  }
+
+  const posterUrl =
+    params.mediaType === "video"
+      ? uploaded.thumbnailUrl || deriveImageKitVideoPoster(deliveryUrl)
+      : null;
+
+  return {
+    url: deliveryUrl,
+    fileId,
+    name: uploaded.name || uniqueName,
+    folder: folderPath,
+    mediaType: params.mediaType,
+    posterUrl,
+    width: typeof uploaded.width === "number" ? uploaded.width : null,
+    height: typeof uploaded.height === "number" ? uploaded.height : null,
+    size: typeof uploaded.size === "number" ? uploaded.size : params.buffer.length,
+    storage: "imagekit",
+  };
 }
 
 /**
- * Upload a single file to ImageKit and return its delivery URL + file ID.
- * Throws on any failure — the caller decides how to surface it.
+ * Checks whether a given media URL is still referenced by ANY table in the DB.
+ * Guarantees safe replacement never deletes an asset used by another record.
  */
-export async function uploadToImageKit(input: {
-  buffer: Buffer;
-  fileName: string;
-  folder: ImageKitFolder;
-  mimeType: string;
-}): Promise<ImageKitUploadResult> {
-  const endpoint = requiredEnv("IMAGEKIT_URL_ENDPOINT").replace(/\/+$/, "");
-  const privateKey = requiredEnv("IMAGEKIT_PRIVATE_KEY");
-  const publicKey = requiredEnv("IMAGEKIT_PUBLIC_KEY");
+export async function isMediaUrlStillReferenced(url: string): Promise<boolean> {
+  const target = url.trim();
+  if (!target) return false;
 
-  const form = new FormData();
-  form.append(
-    "file",
-    new Blob([new Uint8Array(input.buffer)], { type: input.mimeType }),
-    input.fileName,
-  );
-  form.append("fileName", input.fileName);
-  form.append("folder", input.folder);
-  form.append("useUniqueFileName", "false");
+  const [pi, prod, col, jp, hb, lbImg, lbVid, lbPost, med] = await Promise.all([
+    db.select({ id: productImages.id }).from(productImages).where(eq(productImages.url, target)).limit(1),
+    db.select({ id: products.id }).from(products).where(eq(products.videoUrl, target)).limit(1),
+    db.select({ id: collections.id }).from(collections).where(eq(collections.coverImage, target)).limit(1),
+    db.select({ id: journalPosts.id }).from(journalPosts).where(eq(journalPosts.coverImage, target)).limit(1),
+    db.select({ id: homeBlocks.id }).from(homeBlocks).where(eq(homeBlocks.imageUrl, target)).limit(1),
+    db.select({ id: lookbookItems.id }).from(lookbookItems).where(eq(lookbookItems.imageUrl, target)).limit(1),
+    db.select({ id: lookbookItems.id }).from(lookbookItems).where(eq(lookbookItems.videoUrl, target)).limit(1),
+    db.select({ id: lookbookItems.id }).from(lookbookItems).where(eq(lookbookItems.posterUrl, target)).limit(1),
+    db.select({ id: media.id }).from(media).where(eq(media.url, target)).limit(1),
+  ]);
 
-  const auth = Buffer.from(`${privateKey}:`).toString("base64");
-  const url = `${endpoint}/api/v1/files/upload`;
-
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      Authorization: `Basic ${auth}`,
-      // Public key is in the form — not used here; kept in env for the client-side URL builder.
-    },
-    body: form,
-  });
-
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(
-      `ImageKit upload failed (${res.status}): ${detail.slice(0, 300) || res.statusText}`,
-    );
+  if (
+    pi.length > 0 ||
+    prod.length > 0 ||
+    col.length > 0 ||
+    jp.length > 0 ||
+    hb.length > 0 ||
+    lbImg.length > 0 ||
+    lbVid.length > 0 ||
+    lbPost.length > 0 ||
+    med.length > 0
+  ) {
+    return true;
   }
 
-  const data = (await res.json()) as {
-    url?: string;
-    thumbnailUrl?: string;
-    fileId?: string;
-    fileName?: string;
-  };
-  if (!data?.url) {
-    throw new Error("ImageKit upload returned no URL");
-  }
-  return {
-    url: data.url,
-    thumbnailUrl: data.thumbnailUrl ?? data.url,
-    fileId: data.fileId ?? "",
-    name: data.fileName ?? input.fileName,
-  };
+  // Also check optional video_url columns on collections, journal_posts, and home_blocks
+  const [colVid, jpVid, hbVid] = await Promise.all([
+    db.select({ id: collections.id }).from(collections).where(eq(collections.videoUrl, target)).limit(1),
+    db.select({ id: journalPosts.id }).from(journalPosts).where(eq(journalPosts.videoUrl, target)).limit(1),
+    db.select({ id: homeBlocks.id }).from(homeBlocks).where(eq(homeBlocks.videoUrl, target)).limit(1),
+  ]);
+
+  return colVid.length > 0 || jpVid.length > 0 || hbVid.length > 0;
 }
 
-/** Convenience: public key used by the client to build display URLs. */
-export function getImageKitPublicKey(): string {
-  return requiredEnv("IMAGEKIT_PUBLIC_KEY");
+/**
+ * Safe post-DB-persistence cleanup (Spec §4):
+ * Only deletes old ImageKit assets AFTER the database update/delete has
+ * succeeded AND verified that zero remaining DB records reference those URLs.
+ */
+export async function cleanupUnusedImageKitAssets(
+  candidateUrls: Array<string | null | undefined>,
+): Promise<number> {
+  if (!isImageKitConfigured()) return 0;
+
+  const uniqueUrls = Array.from(
+    new Set(
+      candidateUrls
+        .map((u) => (typeof u === "string" ? u.trim() : ""))
+        .filter((u) => u.startsWith("https://ik.imagekit.io/")),
+    ),
+  );
+  if (uniqueUrls.length === 0) return 0;
+
+  let tracked: Array<{ id: number; url: string; fileId: string }> = [];
+  try {
+    tracked = await db
+      .select({
+        id: imagekitAssets.id,
+        url: imagekitAssets.url,
+        fileId: imagekitAssets.fileId,
+      })
+      .from(imagekitAssets)
+      .where(inArray(imagekitAssets.url, uniqueUrls));
+  } catch {
+    return 0;
+  }
+
+  if (tracked.length === 0) return 0;
+
+  const client = getClient();
+  let deletedCount = 0;
+
+  for (const asset of tracked) {
+    try {
+      const referenced = await isMediaUrlStillReferenced(asset.url);
+      if (referenced) continue;
+
+      await client.files.delete(asset.fileId, { timeout: 10_000 });
+      await db.delete(imagekitAssets).where(eq(imagekitAssets.id, asset.id));
+      deletedCount += 1;
+    } catch (err) {
+      // Never fail a completed DB save if ImageKit cleanup encounters a transient issue
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/404|not found/i.test(msg)) {
+        await db.delete(imagekitAssets).where(eq(imagekitAssets.id, asset.id)).catch(() => {});
+      } else {
+        console.warn("[ossz] ImageKit post-save cleanup skipped:", msg.slice(0, 180));
+      }
+    }
+  }
+
+  return deletedCount;
 }

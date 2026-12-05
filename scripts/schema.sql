@@ -669,3 +669,18 @@ CREATE TABLE IF NOT EXISTS public.ai_gaps (
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ai_gaps_session_idx ON public.ai_gaps USING btree (session_id);
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS video_url text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.collections ADD COLUMN IF NOT EXISTS video_url text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.journal_posts ADD COLUMN IF NOT EXISTS video_url text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.home_blocks ADD COLUMN IF NOT EXISTS video_url text DEFAULT ''::text NOT NULL;
+CREATE TABLE IF NOT EXISTS public.imagekit_assets (
+    id serial PRIMARY KEY,
+    url text NOT NULL UNIQUE,
+    file_id text NOT NULL,
+    folder text DEFAULT ''::text NOT NULL,
+    media_type text DEFAULT 'image'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS contact_message_id integer REFERENCES public.contact_messages(id) ON DELETE SET NULL;
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS message_type text DEFAULT 'general'::text NOT NULL;
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS is_archived boolean DEFAULT false NOT NULL;

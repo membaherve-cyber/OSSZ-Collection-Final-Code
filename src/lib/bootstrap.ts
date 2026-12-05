@@ -84,6 +84,22 @@ export async function bootstrap(): Promise<void> {
           updated_at timestamp with time zone NOT NULL DEFAULT now()
         );
         CREATE INDEX IF NOT EXISTS ai_gaps_session_idx ON public.ai_gaps USING btree (session_id);
+        ALTER TABLE public.products ADD COLUMN IF NOT EXISTS video_url text NOT NULL DEFAULT '';
+        ALTER TABLE public.collections ADD COLUMN IF NOT EXISTS video_url text NOT NULL DEFAULT '';
+        ALTER TABLE public.journal_posts ADD COLUMN IF NOT EXISTS video_url text NOT NULL DEFAULT '';
+        ALTER TABLE public.home_blocks ADD COLUMN IF NOT EXISTS video_url text NOT NULL DEFAULT '';
+        CREATE TABLE IF NOT EXISTS public.imagekit_assets (
+          id serial PRIMARY KEY,
+          url text NOT NULL UNIQUE,
+          file_id text NOT NULL,
+          folder text NOT NULL DEFAULT '',
+          media_type text NOT NULL DEFAULT 'image',
+          created_at timestamp with time zone NOT NULL DEFAULT now()
+        );
+        ALTER TABLE public.notifications
+          ADD COLUMN IF NOT EXISTS contact_message_id integer REFERENCES public.contact_messages(id) ON DELETE SET NULL,
+          ADD COLUMN IF NOT EXISTS message_type text NOT NULL DEFAULT 'general',
+          ADD COLUMN IF NOT EXISTS is_archived boolean NOT NULL DEFAULT false;
       `);
     } catch (error) {
       console.warn(`[ossz] schema sync skipped: ${(error as Error).message.slice(0, 200)}`);

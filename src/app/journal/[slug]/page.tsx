@@ -8,6 +8,7 @@ import { journalPosts } from "@/db/schema";
 import { formatDate } from "@/lib/utils";
 import { getLocale } from "@/lib/locale-server";
 import { t, pick } from "@/lib/i18n-pages";
+import { SocialVideoEmbed } from "@/components/social-video-embed";
 
 export const dynamic = "force-dynamic";
 
@@ -34,6 +35,11 @@ export default async function JournalPostPage({ params }: { params: Promise<{ sl
       {post.coverImage ? (
         <div className="relative mt-8 aspect-[16/9] overflow-hidden bg-accent-soft">
           <Image src={post.coverImage} alt={title} fill priority sizes="(min-width:768px) 768px, 100vw" quality={90} className="object-cover object-top" />
+        </div>
+      ) : null}
+      {post.videoUrl ? (
+        <div className="mt-8">
+          <SocialVideoEmbed url={post.videoUrl} poster={post.coverImage} title={title} />
         </div>
       ) : null}
       <div className="prose-osz mt-10">
