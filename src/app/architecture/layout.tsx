@@ -1,26 +1,39 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import { Playfair_Display, Inter, Cormorant_Garamond } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 
-const playfair = Playfair_Display({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
+const playfair = localFont({
+  src: [
+    { path: "../../../public/fonts/playfair-display-normal-400.woff2", weight: "400", style: "normal" },
+    { path: "../../../public/fonts/playfair-display-normal-500.woff2", weight: "500", style: "normal" },
+    { path: "../../../public/fonts/playfair-display-normal-600.woff2", weight: "600", style: "normal" },
+    { path: "../../../public/fonts/playfair-display-normal-700.woff2", weight: "700", style: "normal" },
+  ],
   variable: "--font-playfair",
   display: "swap",
 });
 
-const inter = Inter({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
+const inter = localFont({
+  src: [
+    { path: "../../../public/fonts/inter-normal-400.woff2", weight: "400", style: "normal" },
+    { path: "../../../public/fonts/inter-normal-500.woff2", weight: "500", style: "normal" },
+    { path: "../../../public/fonts/inter-normal-600.woff2", weight: "600", style: "normal" },
+    { path: "../../../public/fonts/inter-normal-700.woff2", weight: "700", style: "normal" },
+  ],
   variable: "--font-inter",
   display: "swap",
 });
 
-const cormorant = Cormorant_Garamond({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  style: ["normal", "italic"],
+const cormorant = localFont({
+  src: [
+    { path: "../../../public/fonts/cormorant-garamond-normal-400.woff2", weight: "400", style: "normal" },
+    { path: "../../../public/fonts/cormorant-garamond-normal-500.woff2", weight: "500", style: "normal" },
+    { path: "../../../public/fonts/cormorant-garamond-normal-600.woff2", weight: "600", style: "normal" },
+    { path: "../../../public/fonts/cormorant-garamond-normal-700.woff2", weight: "700", style: "normal" },
+    { path: "../../../public/fonts/cormorant-garamond-italic-400.woff2", weight: "400", style: "italic" },
+    { path: "../../../public/fonts/cormorant-garamond-italic-500.woff2", weight: "500", style: "italic" },
+  ],
   variable: "--font-cormorant",
   display: "swap",
 });

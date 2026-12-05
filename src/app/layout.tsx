@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
-import { Poppins } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
@@ -19,9 +19,14 @@ import { getLocale } from "@/lib/locale-server";
 
 // Sober-style geometric sans. Three weights cover display, body and captions —
 // one family instead of two also halves the font payload.
-const poppins = Poppins({
-  subsets: ["latin"],
-  weight: ["300", "400", "500"],
+// Vendored locally: the storefront must not depend on a third-party font
+// host being reachable at build time. Same family, same weights, same display.
+const poppins = localFont({
+  src: [
+    { path: "../../public/fonts/poppins-normal-300.woff2", weight: "300", style: "normal" },
+    { path: "../../public/fonts/poppins-normal-400.woff2", weight: "400", style: "normal" },
+    { path: "../../public/fonts/poppins-normal-500.woff2", weight: "500", style: "normal" },
+  ],
   variable: "--font-poppins",
   display: "swap",
   preload: true,
