@@ -98,6 +98,8 @@ export function HeroParticleSlideshow({
   const heroPhotos: HeroPhotos = photos && photos.length > 0 ? photos : DEFAULT_HERO_PHOTOS;
   const [activeIndex, setActiveIndex] = useState(0);
   const [canvasVisible, setCanvasVisible] = useState(false);
+  const [frameRect, setFrameRect] = useState<{ left: number; width: number; bottom: number } | null>(null);
+  const imgFrontRef = useRef<HTMLImageElement | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -388,6 +390,41 @@ export function HeroParticleSlideshow({
     };
   }, []);
 
+  /* Measure the displayed image's contain-rect so the CTA block and bottom
+     gradient live strictly inside the picture's edges (black side wings stay
+     pristine). Recomputes on image switch, navigation and window resize. */
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const frameRect = () => {
+      const containerEl = containerRef.current;
+      const img = imgFrontRef.current;
+      if (!containerEl || !img || img.naturalWidth <= 0) return;
+      const cssW = containerEl.clientWidth;
+      const cssH = containerEl.clientHeight;
+      const r = computeContainRect(cssW, cssH, img.naturalWidth, img.naturalHeight);
+      setFrameRect({
+        left: r.dx,
+        width: r.dw,
+        bottom: cssH - (r.dy + r.dh),
+      });
+    };
+
+    frameRect();
+    const ro = new window.ResizeObserver(frameRect);
+    ro.observe(container);
+    const img = imgFrontRef.current;
+    if (img) {
+      if (img.complete && img.naturalWidth > 0) frameRect();
+      img.addEventListener("load", frameRect);
+    }
+    return () => {
+      ro.disconnect();
+      if (img) img.removeEventListener("load", frameRect);
+    };
+  }, [activeIndex, heroPhotos.length]);
+
   const fr = locale === "fr";
   const current = heroPhotos[activeIndex] ?? heroPhotos[0];
 
@@ -413,6 +450,7 @@ export function HeroParticleSlideshow({
         {/* Phase 1 crisp untouched original photograph (exact aspect ratio, centered on #000000) */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
+          ref={imgFrontRef}
           src={current.src}
           alt={fr ? current.altFr : current.alt}
           fetchPriority="high"
@@ -435,14 +473,34 @@ export function HeroParticleSlideshow({
         />
       </div>
 
-      {/* Subtle bottom gradient strictly for CTA contrast — preserves solid black side wings */}
+      {/* Subtle bottom gradient strictly for CTA contrast — confined to the photograph's edges */}
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-x-0 bottom-0 z-[15] h-44 bg-gradient-to-t from-black/75 via-black/25 to-transparent"
+        className="pointer-events-none absolute z-[15] h-44 bg-gradient-to-t from-black/75 via-black/25 to-transparent"
+        style={{
+          left: frameRect ? frameRect.left : 0,
+          width: frameRect ? frameRect.width : "100%",
+          bottom: frameRect ? frameRect.bottom : 0,
+          opacity: frameRect ? 1 : 0,
+          transition: "left 280ms ease, width 280ms ease, bottom 280ms ease, opacity 280ms ease",
+        }}
       />
 
       {/* Preserved Hero CTA buttons & passive slide indicator (unaffected by vanishing effects) */}
-      <div className="wrap pointer-events-none relative z-20 flex h-full flex-col items-center justify-end pb-10 text-center text-white md:pb-14">
+      <div
+        className="pointer-events-none absolute z-20 flex flex-col items-center justify-end text-center text-white"
+        style={{
+          left: frameRect ? frameRect.left : 0,
+          width: frameRect ? frameRect.width : "100%",
+          bottom: frameRect ? frameRect.bottom : 0,
+          height: frameRect ? "100%" : "100vh",
+          paddingBottom: "clamp(2.5rem, 6vh, 3.75rem)",
+          opacity: frameRect ? 1 : 0,
+          transition: "left 280ms ease, width 280ms ease, bottom 280ms ease, opacity 280ms ease, padding-bottom 280ms ease",
+          top: 0,
+          maxWidth: "100%",
+        }}
+      >
         <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-3">
           <Link
             href={ctaHref}
