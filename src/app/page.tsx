@@ -9,7 +9,9 @@ import { SectionHead } from "@/components/ui";
 import { getLocale } from "@/lib/locale-server";
 import { t, pick } from "@/lib/i18n-pages";
 import { LookbookVideo } from "@/components/lookbook-video";
-import { HeroSlider } from "@/components/hero-slider";
+import { ParticleSlideshow } from "@/components/particle-slideshow";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
 export const dynamic = "force-dynamic";
 export default async function HomePage() {
@@ -36,6 +38,13 @@ export default async function HomePage() {
   const newArrivalIds = new Set(newArrivalsShown.map((p) => p.id));
   const featuredShown = featured.filter((p) => !newArrivalIds.has(p.id)).slice(0, 4);
 
+  const cinematicSlides = [
+    { src: "/hero/cinematic-1.webp", alt: "OSSZ Collections — Indigo artisan tunic with staff" },
+    { src: "/hero/cinematic-2.webp", alt: "OSSZ Collections — Sky-blue tailored suit" },
+    { src: "/hero/cinematic-3.webp", alt: "OSSZ Collections — Grey double-breasted suit" },
+    { src: "/hero/cinematic-4.webp", alt: "OSSZ Collections — White linen outfit" },
+  ].filter((s) => existsSync(join(process.cwd(), "public", s.src)));
+
   const hero = blocks.find((b) => b.type === "hero") ?? blocks[0];
   const banner = blocks.find((b) => b.type === "banner");
   const invite = blocks.find((b) => b.type === "quote");
@@ -43,13 +52,11 @@ export default async function HomePage() {
   return (
     <>
       {/* Luxury White Automated Hero Slider */}
-      <HeroSlider
-        locale={locale}
-        heading=""
+      <ParticleSlideshow
+        slides={cinematicSlides}
         ctaLabel={pick(locale, hero?.ctaLabel, hero?.ctaLabelFr) || t(locale, "home.shopAll")}
         ctaHref={hero?.ctaHref ?? "/shop"}
         bookLabel={t(locale, "home.bookCta")}
-        hideCopy
       />
 
       {/* New arrivals */}
