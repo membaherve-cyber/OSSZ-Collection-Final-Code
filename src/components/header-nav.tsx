@@ -48,7 +48,11 @@ export function HeaderNav({
   return (
     <header
       className={`sticky top-0 z-50 border-b transition-all duration-200 ${
-        scrolled ? "border-line bg-paper/95 backdrop-blur" : "border-transparent bg-canvas"
+        scrolled
+          ? "border-line bg-paper/95 backdrop-blur"
+          : pathname === "/"
+            ? "border-transparent bg-[#FFFFFF]"
+            : "border-transparent bg-canvas"
       }`}
     >
       {t(locale, "banner.freeDelivery") ? (

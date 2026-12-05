@@ -1,12 +1,15 @@
-import type { NextConfig } from "next";
-
-const nextConfig: NextConfig = {
+/** @type {import('next').NextConfig} */
+const nextConfig = {
   poweredByHeader: false,
   compress: true,
   serverExternalPackages: ["playwright-core", "axe-core"],
   experimental: {
     serverActions: {
       allowedOrigins: [
+        "osszcollection.com",
+        "www.osszcollection.com",
+        "osszcollections.cm",
+        "www.osszcollections.cm",
         "*.e2b.app",
         "*.vercel.app",
         "localhost:3000",
@@ -14,11 +17,11 @@ const nextConfig: NextConfig = {
       ],
     },
   },
-  // Vercel serverless functions include only traced files. The auto-setup logic
+  // Serverless functions include only traced files. The auto-setup logic
   // needs the seed scripts, schema SQL and catalogue images available at
   // runtime; include them explicitly so an empty production DB can self-heal.
   outputFileTracingIncludes: {
-    "/*": ["./scripts/**/*", "./public/catalogue/**/*"],
+    "/*": ["./scripts/**/*", "./public/catalogue/**/*", "./public/hero/**/*"],
   },
   outputFileTracingExcludes: {
     "/*": ["./.git/**/*"],
@@ -68,6 +71,10 @@ const nextConfig: NextConfig = {
         headers: [{ key: "Cache-Control", value: "no-cache, no-store, must-revalidate" }],
       },
       {
+        source: "/hero/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=0, must-revalidate" }],
+      },
+      {
         source: "/icons/:path*",
         headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
       },
@@ -75,15 +82,6 @@ const nextConfig: NextConfig = {
         source: "/:path*",
         headers: [
           { key: "X-Content-Type-Options", value: "nosniff" },
-          /**
-           * No framing restriction by default.
-           *
-           * Preview and embed tools host the site in a cross-origin iframe, and
-           * their origin is not knowable from here — an allowlist guesses wrong
-           * and blanks the page. Clickjacking hardening is therefore opt-in at
-           * deploy time: set FRAME_ANCESTORS="'self'" (or your own allowlist)
-           * once the production domain is fixed.
-           */
           ...(process.env.FRAME_ANCESTORS
             ? [
                 {

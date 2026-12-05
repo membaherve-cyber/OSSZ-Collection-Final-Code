@@ -9,6 +9,7 @@ import { SectionHead } from "@/components/ui";
 import { getLocale } from "@/lib/locale-server";
 import { t, pick } from "@/lib/i18n-pages";
 import { LookbookVideo } from "@/components/lookbook-video";
+import { HeroSlider } from "@/components/hero-slider";
 
 export const dynamic = "force-dynamic";
 export default async function HomePage() {
@@ -41,35 +42,16 @@ export default async function HomePage() {
 
   return (
     <>
-      {/* Hero */}
-      <section className="relative w-full overflow-hidden bg-[#1a1a1a]" style={{ height: '90vh', minHeight: '600px' }}>
-        {hero?.imageUrl ? (
-          <Image
-            src={hero.imageUrl}
-            alt={hero.heading}
-            fill
-            priority
-            fetchPriority="high"
-            sizes="100vw"
-            quality={65} className="hero-zoom object-contain object-center opacity-90"
-          />
-        ) : null}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-black/10 to-transparent pointer-events-none" />
-        <div className="wrap relative flex h-full flex-col items-center justify-end pb-10 text-center text-white md:pb-16">
-          <h1 className="display rise delay-1 max-w-3xl text-lg leading-[1.15] md:text-3xl">
-            {pick(locale, hero?.heading, hero?.headingFr)}
-          </h1>
-
-          <div className="rise delay-3 mt-8 flex flex-wrap items-center justify-center gap-3">
-            <Link href={hero?.ctaHref ?? "/shop"} className="btn btn-primary bg-white text-ink hover:bg-accent hover:text-white">
-              {pick(locale, hero?.ctaLabel, hero?.ctaLabelFr)}
-            </Link>
-            <Link href="/appointments" className="btn bg-ink text-white hover:bg-accent hover:text-white border border-white/20">
-              {t(locale, "home.bookCta")}
-            </Link>
-          </div>
-        </div>
-      </section>
+      {/* Luxury White Automated Hero Slider */}
+      <HeroSlider
+        locale={locale}
+        eyebrow={pick(locale, hero?.eyebrow, hero?.eyebrowFr)}
+        heading={pick(locale, hero?.heading, hero?.headingFr) || "Bring Out The Class in You"}
+        body={pick(locale, hero?.body, hero?.bodyFr)}
+        ctaLabel={pick(locale, hero?.ctaLabel, hero?.ctaLabelFr) || t(locale, "home.shopAll")}
+        ctaHref={hero?.ctaHref ?? "/shop"}
+        bookLabel={t(locale, "home.bookCta")}
+      />
 
       {/* New arrivals */}
       <section className="wrap py-20">

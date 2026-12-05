@@ -246,6 +246,28 @@ body {
   will-change: transform;
 }
 
+@keyframes hero-slide-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.hero-progress-fill {
+  transform-origin: left center;
+  animation: hero-slide-progress 7000ms linear forwards;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-progress-fill {
+    animation: none;
+    transform: scaleX(1);
+  }
+}
+
 /* Glossy search bar (shop page).
    Frosted glass: translucent panel, blur, inner sheen and a soft shadow. */
 .glossy-search {
