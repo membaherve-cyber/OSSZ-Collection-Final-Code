@@ -86,6 +86,7 @@ export function HeroParticleSlideshow({
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const activeIndexRef = useRef(0);
   const canvasVisibleRef = useRef(false);
+  const pendingHideSrcRef = useRef<string | null>(null);
 
   function syncOverlayToRect(rect: ContainRect) {
     const overlay = overlayRef.current;
@@ -100,15 +101,45 @@ export function HeroParticleSlideshow({
    * Reveals/hides the canvas synchronously in the same frame as the
    * Frame-0 render so the handoff is atomic (no React re-render delay
    * that could reveal the canvas mid-transition and cause a pop).
+   * Show is instant (Frame 0 must cover the <img> immediately);
+   * hide uses a short fade so the canvas→<img> handoff blends instead
+   * of popping (masks 1px / sharpness differences between the two).
    */
   function setCanvasVisibleImmediate(visible: boolean) {
     canvasVisibleRef.current = visible;
     const canvas = canvasRef.current;
     if (canvas) {
+      canvas.style.transition = "none";
       canvas.style.opacity = visible ? "1" : "0";
       canvas.style.visibility = visible ? "visible" : "hidden";
     }
     setCanvasVisible(visible);
+  }
+
+  function fadeCanvasOut() {
+    if (!canvasVisibleRef.current) return;
+    canvasVisibleRef.current = false;
+    const canvas = canvasRef.current;
+    if (canvas) {
+      canvas.style.transition = "opacity 180ms ease";
+      canvas.style.opacity = "0";
+      window.setTimeout(() => {
+        if (!canvasVisibleRef.current) {
+          canvas.style.visibility = "hidden";
+          canvas.style.transition = "none";
+        }
+      }, 200);
+    }
+    setCanvasVisible(false);
+  }
+
+  /** True only when the DOM <img> actually displays the expected slide src. */
+  function isDomImgShowing(expectedSrc: string | null): boolean {
+    const domImg = imgRef.current;
+    if (!domImg || !expectedSrc) return false;
+    if (!domImg.complete || domImg.naturalWidth <= 0) return false;
+    // getAttribute returns the exact src React set (relative/proxied URL).
+    return domImg.getAttribute("src") === expectedSrc;
   }
 
   function syncOverlayFromImgElement() {
@@ -124,6 +155,16 @@ export function HeroParticleSlideshow({
     syncOverlayToRect(rect);
   }
 
+  /** <img> onLoad: sync overlay + fade canvas out once the new slide is decoded. */
+  function handleImgLoad() {
+    syncOverlayFromImgElement();
+    const expected = pendingHideSrcRef.current;
+    if (expected && isDomImgShowing(expected)) {
+      pendingHideSrcRef.current = null;
+      fadeCanvasOut();
+    }
+  }
+
   useEffect(() => {
     activeIndexRef.current = activeIndex;
   }, [activeIndex]);
@@ -131,6 +172,7 @@ export function HeroParticleSlideshow({
   useEffect(() => {
     setActiveIndex(0);
     activeIndexRef.current = 0;
+    pendingHideSrcRef.current = null;
   }, [slidesKey]);
 
   useEffect(() => {
@@ -260,10 +302,11 @@ export function HeroParticleSlideshow({
       applyBoundsForImg(loadedImgs[currentIdx]);
       activeIndexRef.current = currentIdx;
       setActiveIndex(currentIdx);
-      // Hold canvas until the DOM <img> has actually decoded the new slide
-      // (prevents flash/black gap when decode or proxy fetch is slow).
+      // Hold canvas until the DOM <img> actually displays the new slide src
+      // (prevents flash of the old photo / black gap when decode is slow).
       pendingHideForIndex = currentIdx;
-      pendingHideDeadline = now + 900;
+      pendingHideSrcRef.current = toCanvasSafeHeroUrl(slideSrcs[currentIdx]);
+      pendingHideDeadline = now + 1200;
     };
 
     const startTransition = (now: number): boolean => {
@@ -283,6 +326,7 @@ export function HeroParticleSlideshow({
       nextIdx = toIdx;
       phaseStartTs = now;
       pendingHideForIndex = null;
+      pendingHideSrcRef.current = null;
 
       // Keep CTAs strictly within the shared confines of outgoing & incoming pictures
       applyBoundsForImg(fromImg, toImg);
@@ -388,15 +432,14 @@ export function HeroParticleSlideshow({
       if (destroyed) return;
 
       if (pendingHideForIndex !== null && phase === "display" && canvasVisibleRef.current) {
-        const domImg = imgRef.current;
-        const imgReady =
-          domImg != null &&
-          domImg.complete &&
-          domImg.naturalWidth > 0 &&
-          activeIndexRef.current === pendingHideForIndex;
+        // Only fade out once the DOM <img> truly shows the new slide.
+        // (Checking activeIndexRef alone flashes the old photo because the
+        // ref updates before React re-renders the <img> src.)
+        const imgReady = isDomImgShowing(pendingHideSrcRef.current);
         if (imgReady || now >= pendingHideDeadline) {
           pendingHideForIndex = null;
-          setCanvasVisibleImmediate(false);
+          pendingHideSrcRef.current = null;
+          fadeCanvasOut();
         }
       }
 
@@ -533,7 +576,7 @@ export function HeroParticleSlideshow({
           fetchPriority="high"
           decoding="async"
           draggable={false}
-          onLoad={syncOverlayFromImgElement}
+          onLoad={handleImgLoad}
           className="h-full w-full select-none object-contain object-center"
           style={{ backgroundColor: "#000000" }}
         />
