@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import ImageKit, { toFile } from "@imagekit/nodejs";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   collections,
@@ -191,14 +191,19 @@ export async function isMediaUrlStillReferenced(url: string): Promise<boolean> {
     return true;
   }
 
-  // Also check optional video_url columns on collections, journal_posts, and home_blocks
-  const [colVid, jpVid, hbVid] = await Promise.all([
+  // Also check optional video_url columns and home_blocks.slides JSONB array
+  const [colVid, jpVid, hbVid, hbSlides] = await Promise.all([
     db.select({ id: collections.id }).from(collections).where(eq(collections.videoUrl, target)).limit(1),
     db.select({ id: journalPosts.id }).from(journalPosts).where(eq(journalPosts.videoUrl, target)).limit(1),
     db.select({ id: homeBlocks.id }).from(homeBlocks).where(eq(homeBlocks.videoUrl, target)).limit(1),
+    db
+      .select({ id: homeBlocks.id })
+      .from(homeBlocks)
+      .where(sql`${homeBlocks.slides} @> ${JSON.stringify([target])}::jsonb`)
+      .limit(1),
   ]);
 
-  return colVid.length > 0 || jpVid.length > 0 || hbVid.length > 0;
+  return colVid.length > 0 || jpVid.length > 0 || hbVid.length > 0 || hbSlides.length > 0;
 }
 
 /**

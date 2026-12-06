@@ -7,9 +7,15 @@ import {
   TransitionSelector,
   computeContainRect,
   createTransitionInstance,
+  type ContainRect,
   type TransitionEffectId,
   type TransitionInstance,
 } from "@/lib/hero-transitions";
+import {
+  DEFAULT_HERO_SLIDES,
+  toCanvasSafeHeroUrl,
+  type HeroPhoto,
+} from "@/lib/hero-slides";
 
 /**
  * Unhurried, slow-motion luxury slideshow phase durations:
@@ -22,56 +28,15 @@ const TRANSITION_DURATION_MS = 4200;
 /** Pre-build the next vanishing effect ahead of transition start for zero-flicker handoff. */
 const PRECOMPUTE_LEAD_MS = 750;
 
-/**
- * Exact, untouched original photographs supplied for the OSSZ hero slideshow.
- * Zero editing, cropping, recolouring, retouching, or re-compression.
- */
-const DEFAULT_HERO_PHOTOS: readonly HeroPhoto[] = [
-  {
-    id: "hero-agbada",
-    src: "/catalogue/ossz-indigo-agbada-1.jpg",
-    alt: "OSSZ Collections indigo adire agbada ensemble with carved staff",
-    altFr: "Ensemble agbada adire indigo OSSZ Collections avec bâton sculpté",
-  },
-  {
-    id: "hero-sky-blue-suit",
-    src: "/catalogue/ossz-sky-blue-suit-2.jpg",
-    alt: "OSSZ Collections bespoke sky-blue tailored suit in atelier",
-    altFr: "Costume sur-mesure bleu ciel OSSZ Collections dans l'atelier",
-  },
-  {
-    id: "hero-slate-suit",
-    src: "/catalogue/editorial-hero.jpg",
-    alt: "OSSZ Collections slate-grey double-breasted suit with gold buttons",
-    altFr: "Costume croisé gris ardoise à boutons dorés OSSZ Collections",
-  },
-  {
-    id: "hero-ivory-vest",
-    src: "/hero/slideshow-4.jpg",
-    alt: "OSSZ Collections ivory sleeveless embroidered vest and tailored trouser set",
-    altFr: "Ensemble gilet sans manches brodé ivoire et pantalon OSSZ Collections",
-  },
-] as const;
-
 type EnginePhase = "display" | "transitioning" | "reduced-crossfade";
-
-export interface HeroPhoto {
-  id: string;
-  src: string;
-  alt: string;
-  altFr: string;
-}
 
 export interface HeroParticleSlideshowProps {
   locale: Locale;
+  photos?: HeroPhoto[];
   ctaLabel: string;
   ctaHref: string;
   bookLabel: string;
-  /** Photos to display in the slideshow. Defaults to the original supplied set. */
-  photos?: ReadonlyArray<HeroPhoto>;
 }
-
-type HeroPhotos = ReadonlyArray<HeroPhoto>;
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -82,6 +47,18 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/** Shared overlap of two centered contain rects so CTAs never extend past either photo during transitions. */
+function intersectContainRects(a: ContainRect, b: ContainRect): ContainRect {
+  const left = Math.max(a.dx, b.dx);
+  const top = Math.max(a.dy, b.dy);
+  const right = Math.min(a.dx + a.dw, b.dx + b.dw);
+  const bottom = Math.min(a.dy + a.dh, b.dy + b.dh);
+  if (right - left >= 160 && bottom - top >= 120) {
+    return { dx: left, dy: top, dw: right - left, dh: bottom - top };
+  }
+  return b;
+}
+
 /**
  * Multi-effect cinematic hero slideshow with 10 distinct HTML5 Canvas vanishing
  * transitions selected randomly without consecutive repetition.
@@ -90,24 +67,70 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
  */
 export function HeroParticleSlideshow({
   locale,
+  photos,
   ctaLabel,
   ctaHref,
   bookLabel,
-  photos,
 }: HeroParticleSlideshowProps) {
-  const heroPhotos: HeroPhotos = photos && photos.length > 0 ? photos : DEFAULT_HERO_PHOTOS;
+  const slideList: readonly HeroPhoto[] =
+    photos && photos.length > 0 ? photos : DEFAULT_HERO_SLIDES;
+  const slidesKey = slideList.map((p) => p.src).join("|");
+
   const [activeIndex, setActiveIndex] = useState(0);
   const [canvasVisible, setCanvasVisible] = useState(false);
-  const [frameRect, setFrameRect] = useState<{ left: number; width: number; bottom: number } | null>(null);
-  const imgFrontRef = useRef<HTMLImageElement | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+
+  function syncOverlayToRect(rect: ContainRect) {
+    const overlay = overlayRef.current;
+    if (!overlay || rect.dw <= 0 || rect.dh <= 0) return;
+    overlay.style.width = `${Math.floor(rect.dw)}px`;
+    overlay.style.top = `${Math.ceil(rect.dy)}px`;
+    overlay.style.height = `${Math.floor(rect.dh)}px`;
+  }
+
+  function syncOverlayFromImgElement() {
+    const container = containerRef.current;
+    const img = imgRef.current;
+    if (!container || !img || !img.complete || img.naturalWidth <= 0) return;
+    const rect = computeContainRect(
+      container.clientWidth,
+      container.clientHeight,
+      img.naturalWidth,
+      img.naturalHeight,
+    );
+    syncOverlayToRect(rect);
+  }
 
   useEffect(() => {
+    const slideSrcs = slidesKey.split("|").filter(Boolean);
     const container = containerRef.current;
     const canvas = canvasRef.current;
     if (!container || !canvas) return;
+
+    const applyBoundsForImg = (img: HTMLImageElement | null | undefined, other?: HTMLImageElement | null) => {
+      if (!img || !img.complete || img.naturalWidth <= 0) return;
+      const boxW = Math.max(1, container.clientWidth);
+      const boxH = Math.max(1, container.clientHeight);
+      const r1 = computeContainRect(boxW, boxH, img.naturalWidth, img.naturalHeight);
+      if (other && other.complete && other.naturalWidth > 0) {
+        const r2 = computeContainRect(boxW, boxH, other.naturalWidth, other.naturalHeight);
+        syncOverlayToRect(intersectContainRects(r1, r2));
+      } else {
+        syncOverlayToRect(r1);
+      }
+    };
+
+    // Single-slide mode: still keep CTA overlay tightly confined to the image on load & resize
+    if (slideSrcs.length < 2) {
+      applyBoundsForImg(imgRef.current);
+      const singleRo = new ResizeObserver(() => applyBoundsForImg(imgRef.current));
+      singleRo.observe(container);
+      return () => singleRo.disconnect();
+    }
 
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) return;
@@ -117,20 +140,6 @@ export function HeroParticleSlideshow({
     let cssW = container.clientWidth || 1200;
     let cssH = container.clientHeight || 700;
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-    const loadedImgs: HTMLImageElement[] = heroPhotos.map((photo) => {
-      const img = new window.Image();
-      img.decoding = "async";
-      img.src = photo.src;
-      return img;
-    });
-
-    const motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    let reducedMotion = motionMq.matches;
-    const onMotionChange = (e: MediaQueryListEvent) => {
-      reducedMotion = e.matches;
-    };
-    motionMq.addEventListener("change", onMotionChange);
 
     let phase: EnginePhase = "display";
     let currentIdx = 0;
@@ -144,6 +153,25 @@ export function HeroParticleSlideshow({
     let pendingCanvasHideFrames = 0;
     let rafId = 0;
     let destroyed = false;
+
+    const loadedImgs: HTMLImageElement[] = slideSrcs.map((src, idx) => {
+      const img = new window.Image();
+      img.decoding = "async";
+      img.onload = () => {
+        if (!destroyed && idx === currentIdx && phase === "display") {
+          applyBoundsForImg(img);
+        }
+      };
+      img.src = toCanvasSafeHeroUrl(src);
+      return img;
+    });
+
+    const motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let reducedMotion = motionMq.matches;
+    const onMotionChange = (e: MediaQueryListEvent) => {
+      reducedMotion = e.matches;
+    };
+    motionMq.addEventListener("change", onMotionChange);
 
     const resizeCanvas = () => {
       cssW = Math.max(1, Math.round(container.clientWidth));
@@ -160,6 +188,7 @@ export function HeroParticleSlideshow({
         precomputedTransition.dispose();
         precomputedTransition = null;
       }
+      applyBoundsForImg(loadedImgs[currentIdx] ?? imgRef.current);
     };
 
     resizeCanvas();
@@ -193,13 +222,14 @@ export function HeroParticleSlideshow({
       // Paint crisp final incoming image over solid #000000 while React swaps underlying <img>
       drawSolidBlack();
       drawContained(loadedImgs[currentIdx], 1);
+      applyBoundsForImg(loadedImgs[currentIdx]);
       setActiveIndex(currentIdx);
       pendingCanvasHideFrames = 3;
     };
 
     const startTransition = (now: number): boolean => {
       const fromImg = loadedImgs[currentIdx];
-      const toIdx = (currentIdx + 1) % heroPhotos.length;
+      const toIdx = (currentIdx + 1) % slideSrcs.length;
       const toImg = loadedImgs[toIdx];
 
       if (
@@ -214,6 +244,9 @@ export function HeroParticleSlideshow({
       nextIdx = toIdx;
       phaseStartTs = now;
       pendingCanvasHideFrames = 0;
+
+      // Keep CTAs strictly within the shared confines of outgoing & incoming pictures
+      applyBoundsForImg(fromImg, toImg);
 
       if (reducedMotion) {
         if (precomputedTransition) {
@@ -388,45 +421,11 @@ export function HeroParticleSlideshow({
         precomputedTransition = null;
       }
     };
-  }, []);
-
-  /* Measure the displayed image's contain-rect so the CTA block and bottom
-     gradient live strictly inside the picture's edges (black side wings stay
-     pristine). Recomputes on image switch, navigation and window resize. */
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const frameRect = () => {
-      const containerEl = containerRef.current;
-      const img = imgFrontRef.current;
-      if (!containerEl || !img || img.naturalWidth <= 0) return;
-      const cssW = containerEl.clientWidth;
-      const cssH = containerEl.clientHeight;
-      const r = computeContainRect(cssW, cssH, img.naturalWidth, img.naturalHeight);
-      setFrameRect({
-        left: r.dx,
-        width: r.dw,
-        bottom: cssH - (r.dy + r.dh),
-      });
-    };
-
-    frameRect();
-    const ro = new window.ResizeObserver(frameRect);
-    ro.observe(container);
-    const img = imgFrontRef.current;
-    if (img) {
-      if (img.complete && img.naturalWidth > 0) frameRect();
-      img.addEventListener("load", frameRect);
-    }
-    return () => {
-      ro.disconnect();
-      if (img) img.removeEventListener("load", frameRect);
-    };
-  }, [activeIndex, heroPhotos.length]);
+  }, [slidesKey]);
 
   const fr = locale === "fr";
-  const current = heroPhotos[activeIndex] ?? heroPhotos[0];
+  const safeIndex = activeIndex < slideList.length ? activeIndex : 0;
+  const current = slideList[safeIndex];
 
   return (
     <section
@@ -450,12 +449,13 @@ export function HeroParticleSlideshow({
         {/* Phase 1 crisp untouched original photograph (exact aspect ratio, centered on #000000) */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
-          ref={imgFrontRef}
-          src={current.src}
+          ref={imgRef}
+          src={toCanvasSafeHeroUrl(current.src)}
           alt={fr ? current.altFr : current.alt}
           fetchPriority="high"
           decoding="async"
           draggable={false}
+          onLoad={syncOverlayFromImgElement}
           className="h-full w-full select-none object-contain object-center"
           style={{ backgroundColor: "#000000" }}
         />
@@ -473,66 +473,60 @@ export function HeroParticleSlideshow({
         />
       </div>
 
-      {/* Subtle bottom gradient strictly for CTA contrast — confined to the photograph's edges */}
+      {/* Image-confined overlay: locks gradient, CTA buttons, and slide indicator strictly inside the displayed picture edges */}
       <div
-        aria-hidden
-        className="pointer-events-none absolute z-[15] h-44 bg-gradient-to-t from-black/75 via-black/25 to-transparent"
+        ref={overlayRef}
+        className="pointer-events-none absolute z-20 flex flex-col items-center justify-end overflow-hidden text-center text-white transition-[width,top,height] duration-500 ease-out"
         style={{
-          left: frameRect ? frameRect.left : 0,
-          width: frameRect ? frameRect.width : "100%",
-          bottom: frameRect ? frameRect.bottom : 0,
-          opacity: frameRect ? 1 : 0,
-          transition: "left 280ms ease, width 280ms ease, bottom 280ms ease, opacity 280ms ease",
-        }}
-      />
-
-      {/* Preserved Hero CTA buttons & passive slide indicator (unaffected by vanishing effects) */}
-      <div
-        className="pointer-events-none absolute z-20 flex flex-col items-center justify-end text-center text-white"
-        style={{
-          left: frameRect ? frameRect.left : 0,
-          width: frameRect ? frameRect.width : "100%",
-          bottom: frameRect ? frameRect.bottom : 0,
-          height: frameRect ? "100%" : "100vh",
-          paddingBottom: "clamp(2.5rem, 6vh, 3.75rem)",
-          opacity: frameRect ? 1 : 0,
-          transition: "left 280ms ease, width 280ms ease, bottom 280ms ease, opacity 280ms ease, padding-bottom 280ms ease",
+          left: "50%",
           top: 0,
-          maxWidth: "100%",
+          width: "min(100%, calc(max(90vh, 600px) * 0.6667))",
+          height: "100%",
+          transform: "translateX(-50%)",
         }}
       >
-        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-3">
-          <Link
-            href={ctaHref}
-            className="btn btn-primary bg-white text-ink hover:bg-accent hover:text-white"
-          >
-            {ctaLabel}
-          </Link>
-          <Link
-            href="/appointments"
-            className="btn border border-white/25 bg-ink/80 text-white backdrop-blur-xs hover:border-accent hover:bg-accent hover:text-white"
-          >
-            {bookLabel}
-          </Link>
-        </div>
-
+        {/* Subtle bottom contrast gradient strictly inside the photograph bounds */}
         <div
-          className="mt-6 flex items-center gap-2"
-          aria-label={
-            fr
-              ? `Image ${activeIndex + 1} sur ${heroPhotos.length}`
-              : `Slide ${activeIndex + 1} of ${heroPhotos.length}`
-          }
-        >
-          {heroPhotos.map((photo, idx) => (
-            <span
-              key={photo.id}
-              aria-current={idx === activeIndex ? "true" : undefined}
-              className={`block h-[2px] transition-all duration-300 ${
-                idx === activeIndex ? "w-7 bg-white" : "w-3 bg-white/30"
-              }`}
-            />
-          ))}
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-black/75 via-black/25 to-transparent"
+        />
+
+        <div className="relative z-10 flex w-full flex-col items-center px-4 pb-7 sm:px-5 md:pb-10">
+          <div className="pointer-events-auto flex w-full flex-wrap items-center justify-center gap-2 sm:gap-2.5">
+            <Link
+              href={ctaHref}
+              className="btn btn-primary max-w-full bg-white text-ink hover:bg-accent hover:text-white !px-3.5 !py-2.5 !text-[0.65rem] !tracking-[0.1em] sm:!px-4 sm:!text-[0.68rem]"
+            >
+              {ctaLabel}
+            </Link>
+            <Link
+              href="/appointments"
+              className="btn max-w-full border border-white/25 bg-ink/80 text-white backdrop-blur-xs hover:border-accent hover:bg-accent hover:text-white !px-3.5 !py-2.5 !text-[0.65rem] !tracking-[0.1em] sm:!px-4 sm:!text-[0.68rem]"
+            >
+              {bookLabel}
+            </Link>
+          </div>
+
+          {slideList.length > 1 ? (
+            <div
+              className="mt-5 flex items-center gap-2"
+              aria-label={
+                fr
+                  ? `Image ${safeIndex + 1} sur ${slideList.length}`
+                  : `Slide ${safeIndex + 1} of ${slideList.length}`
+              }
+            >
+              {slideList.map((photo, idx) => (
+                <span
+                  key={photo.id}
+                  aria-current={idx === safeIndex ? "true" : undefined}
+                  className={`block h-[2px] transition-all duration-300 ${
+                    idx === safeIndex ? "w-7 bg-white" : "w-3 bg-white/30"
+                  }`}
+                />
+              ))}
+            </div>
+          ) : null}
         </div>
       </div>
     </section>

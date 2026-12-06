@@ -7,7 +7,7 @@ export const SKIP_SESSION_HEADER = "x-ossz-skip-session";
 const TOKEN_RE = /^\d+\.[a-f0-9]{16}\.[a-f0-9]{32}$/i;
 const PROTECTED_PATH_RE = /^\/(admin|account)(\/|$)/;
 const STATIC_PATH_RE =
-  /^\/(_next\/static\/|_next\/image|catalogue\/|hero\/|icons\/|uploads\/|favicon\.ico$|sw\.js$|manifest\.webmanifest$|logo-ossz\.png$|ossz-logo\.jpeg$|robots\.txt$|sitemap\.xml$)/;
+  /^\/(_next\/static\/|_next\/image|api\/hero-image|catalogue\/|hero\/|icons\/|uploads\/|favicon\.ico$|sw\.js$|manifest\.webmanifest$|logo-ossz\.png$|ossz-logo\.jpeg$|robots\.txt$|sitemap\.xml$)/;
 
 type BridgeWindow = Window & {
   __osszSessionToken?: string | null;
@@ -324,7 +324,7 @@ export const SESSION_BRIDGE_INLINE_SCRIPT = `
   var SKIP = "x-ossz-skip-session";
   var RE = /^\\d+\\.[a-f0-9]{16}\\.[a-f0-9]{32}$/i;
   var PROT = /^\\/(admin|account)(\\/|$)/;
-  var STATIC = /^\\/(_next\\/static\\/|_next\\/image|catalogue\\/|hero\\/|icons\\/|uploads\\/|favicon\\.ico$|sw\\.js$|manifest\\.webmanifest$|logo-ossz\\.png$|ossz-logo\\.jpeg$|robots\\.txt$|sitemap\\.xml$)/;
+  var STATIC = /^\\/(_next\\/static\\/|_next\\/image|api\\/hero-image|catalogue\\/|hero\\/|icons\\/|uploads\\/|favicon\\.ico$|sw\\.js$|manifest\\.webmanifest$|logo-ossz\\.png$|ossz-logo\\.jpeg$|robots\\.txt$|sitemap\\.xml$)/;
   function saveTok(t) {
     if (!t || !RE.test(t)) return;
     window.__osszSessionToken = t;

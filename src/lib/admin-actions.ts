@@ -454,17 +454,103 @@ export async function deleteHomeBlockAction(formData: FormData) {
   if (!id) return;
   const existing = (
     await db
-      .select({ imageUrl: homeBlocks.imageUrl, videoUrl: homeBlocks.videoUrl })
+      .select({
+        imageUrl: homeBlocks.imageUrl,
+        videoUrl: homeBlocks.videoUrl,
+        slides: homeBlocks.slides,
+      })
       .from(homeBlocks)
       .where(eq(homeBlocks.id, id))
       .limit(1)
   )[0];
   await db.delete(homeBlocks).where(eq(homeBlocks.id, id));
   if (existing) {
-    await cleanupUnusedImageKitAssets([existing.imageUrl, existing.videoUrl]);
+    const oldSlides = Array.isArray(existing.slides) ? existing.slides : [];
+    await cleanupUnusedImageKitAssets([existing.imageUrl, existing.videoUrl, ...oldSlides]);
   }
   revalidatePath("/admin/homepage");
   revalidatePath("/");
+}
+
+/**
+ * Updates the ordered list of hero slideshow pictures stored on the `hero`
+ * home_block without touching the transition engine or any other homepage blocks.
+ * Safe Replacement Sequence: writes to PostgreSQL FIRST, and ONLY afterwards
+ * deletes any removed ImageKit URLs that are no longer referenced anywhere.
+ */
+export async function saveHeroSlidesAction(
+  urls: string[],
+): Promise<{ ok: boolean; message: string; slides: string[] }> {
+  const user = await requireRole("catalogue");
+
+  const cleanUrls = Array.isArray(urls)
+    ? urls
+        .map((u) => String(u ?? "").trim())
+        .filter((u) => Boolean(u) && isSafeMediaOrLinkUrl(u))
+        .slice(0, 20)
+    : [];
+
+  const existingHero = (
+    await db.select().from(homeBlocks).where(eq(homeBlocks.type, "hero")).limit(1)
+  )[0];
+
+  const prevSlides = Array.isArray(existingHero?.slides) ? existingHero.slides : [];
+  const prevImageUrl = existingHero?.imageUrl ?? "";
+
+  if (existingHero) {
+    await db
+      .update(homeBlocks)
+      .set({
+        slides: cleanUrls,
+        imageUrl: cleanUrls[0] || existingHero.imageUrl,
+      })
+      .where(eq(homeBlocks.id, existingHero.id));
+  } else {
+    await db.insert(homeBlocks).values({
+      type: "hero",
+      eyebrow: "",
+      heading: "OSSZ Collections",
+      body: "",
+      imageUrl: cleanUrls[0] || "",
+      slides: cleanUrls,
+      ctaLabel: "Discover our collections",
+      ctaHref: "/collections",
+      sortOrder: 0,
+      isPublished: true,
+    });
+  }
+
+  // Safe post-DB-save cleanup of any replaced or removed ImageKit hero photos
+  const nextSet = new Set(cleanUrls);
+  const candidateRemovals = [
+    ...prevSlides.filter((u) => !nextSet.has(u)),
+    ...(prevImageUrl && cleanUrls[0] && prevImageUrl !== cleanUrls[0] && !nextSet.has(prevImageUrl)
+      ? [prevImageUrl]
+      : []),
+  ];
+  if (candidateRemovals.length > 0) {
+    await cleanupUnusedImageKitAssets(candidateRemovals);
+  }
+
+  await log(
+    user.id,
+    user.email,
+    "home.hero.slides",
+    cleanUrls.length > 0
+      ? `Updated hero slideshow (${cleanUrls.length} slide${cleanUrls.length === 1 ? "" : "s"})`
+      : "Reset hero slideshow to default photos",
+  );
+  revalidatePath("/admin/homepage");
+  revalidatePath("/");
+
+  return {
+    ok: true,
+    slides: cleanUrls,
+    message:
+      cleanUrls.length > 0
+        ? `Hero slideshow saved (${cleanUrls.length} photo${cleanUrls.length === 1 ? "" : "s"}) — live on the homepage.`
+        : "Hero slideshow reset to the original 4 photos.",
+  };
 }
 
 /* ---------------------------- Lookbook ------------------------------- */

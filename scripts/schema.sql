@@ -684,3 +684,4 @@ CREATE TABLE IF NOT EXISTS public.imagekit_assets (
 ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS contact_message_id integer REFERENCES public.contact_messages(id) ON DELETE SET NULL;
 ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS message_type text DEFAULT 'general'::text NOT NULL;
 ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS is_archived boolean DEFAULT false NOT NULL;
+ALTER TABLE public.home_blocks ADD COLUMN IF NOT EXISTS slides jsonb DEFAULT '[]'::jsonb NOT NULL;

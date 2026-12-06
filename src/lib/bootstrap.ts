@@ -100,6 +100,8 @@ export async function bootstrap(): Promise<void> {
           ADD COLUMN IF NOT EXISTS contact_message_id integer REFERENCES public.contact_messages(id) ON DELETE SET NULL,
           ADD COLUMN IF NOT EXISTS message_type text NOT NULL DEFAULT 'general',
           ADD COLUMN IF NOT EXISTS is_archived boolean NOT NULL DEFAULT false;
+        ALTER TABLE public.home_blocks
+          ADD COLUMN IF NOT EXISTS slides jsonb NOT NULL DEFAULT '[]'::jsonb;
       `);
     } catch (error) {
       console.warn(`[ossz] schema sync skipped: ${(error as Error).message.slice(0, 200)}`);

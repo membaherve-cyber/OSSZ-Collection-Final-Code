@@ -1,31 +1,33 @@
 import Image from "next/image";
 import { asc } from "drizzle-orm";
 import { db } from "@/db";
-import { homeBlocks, heroPhotos } from "@/db/schema";
+import { homeBlocks } from "@/db/schema";
 import { deleteHomeBlockAction, saveHomeBlockAction } from "@/lib/admin-actions";
 import { ActionForm } from "@/components/action-form";
+import { HeroSlidesManager } from "@/components/admin/hero-slides-manager";
 import { MediaUploadField } from "@/components/admin/media-upload-field";
-import { HeroPhotoManager } from "@/components/admin/hero-photo-manager";
 import { guardPage } from "@/lib/guard";
 
 export const dynamic = "force-dynamic";
 
 export default async function HomepageBuilder() {
   await guardPage("catalogue");
-  const [blocks, heroPhotosRows] = await Promise.all([
-    db.select().from(homeBlocks).orderBy(asc(homeBlocks.sortOrder)),
-    db.select().from(heroPhotos).orderBy(asc(heroPhotos.sortOrder), asc(heroPhotos.id)),
-  ]);
+  const blocks = await db.select().from(homeBlocks).orderBy(asc(homeBlocks.sortOrder));
+  const heroBlock = blocks.find((b) => b.type === "hero");
+  const initialCustomSlides = Array.isArray(heroBlock?.slides) ? heroBlock.slides : [];
 
   return (
     <div>
-      <h1 className="display text-3xl">Homepage blocks</h1>
-      <p className="mt-2 text-sm text-ink-soft">
-        The homepage is built from blocks. Upload block images or optional videos directly to ImageKit,
-        set the display order, and save — the live site updates immediately.
-      </p>
+      <header className="border-b border-line/80 pb-5">
+        <p className="eyebrow">Content</p>
+        <h1 className="display mt-1 text-3xl text-ink">Homepage blocks</h1>
+        <p className="mt-2 text-sm text-ink-soft">
+          Manage the hero slideshow pictures and homepage sections. Upload images or optional videos
+          directly to ImageKit — the live site updates immediately.
+        </p>
+      </header>
 
-      <HeroPhotoManager initialPhotos={heroPhotosRows} />
+      <HeroSlidesManager initialCustomSlides={initialCustomSlides} />
 
       <details className="card mt-6 p-6">
         <summary className="cursor-pointer text-sm font-medium">+ Add a block</summary>
