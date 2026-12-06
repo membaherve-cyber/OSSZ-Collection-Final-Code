@@ -26,7 +26,7 @@ import {
 const DISPLAY_DURATION_MS = 8000;
 const TRANSITION_DURATION_MS = 4200;
 /** Pre-build the next vanishing effect ahead of transition start for zero-flicker handoff. */
-const PRECOMPUTE_LEAD_MS = 750;
+const PRECOMPUTE_LEAD_MS = 1500;
 
 type EnginePhase = "display" | "transitioning" | "reduced-crossfade";
 
@@ -78,11 +78,14 @@ export function HeroParticleSlideshow({
 
   const [activeIndex, setActiveIndex] = useState(0);
   const [canvasVisible, setCanvasVisible] = useState(false);
+  const [overlayReady, setOverlayReady] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const activeIndexRef = useRef(0);
+  const canvasVisibleRef = useRef(false);
 
   function syncOverlayToRect(rect: ContainRect) {
     const overlay = overlayRef.current;
@@ -90,6 +93,22 @@ export function HeroParticleSlideshow({
     overlay.style.width = `${Math.floor(rect.dw)}px`;
     overlay.style.top = `${Math.ceil(rect.dy)}px`;
     overlay.style.height = `${Math.floor(rect.dh)}px`;
+    setOverlayReady(true);
+  }
+
+  /**
+   * Reveals/hides the canvas synchronously in the same frame as the
+   * Frame-0 render so the handoff is atomic (no React re-render delay
+   * that could reveal the canvas mid-transition and cause a pop).
+   */
+  function setCanvasVisibleImmediate(visible: boolean) {
+    canvasVisibleRef.current = visible;
+    const canvas = canvasRef.current;
+    if (canvas) {
+      canvas.style.opacity = visible ? "1" : "0";
+      canvas.style.visibility = visible ? "visible" : "hidden";
+    }
+    setCanvasVisible(visible);
   }
 
   function syncOverlayFromImgElement() {
@@ -104,6 +123,15 @@ export function HeroParticleSlideshow({
     );
     syncOverlayToRect(rect);
   }
+
+  useEffect(() => {
+    activeIndexRef.current = activeIndex;
+  }, [activeIndex]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+    activeIndexRef.current = 0;
+  }, [slidesKey]);
 
   useEffect(() => {
     const slideSrcs = slidesKey.split("|").filter(Boolean);
@@ -135,11 +163,14 @@ export function HeroParticleSlideshow({
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) return;
 
+    // Ensure a clean start when slides change (hide any stale canvas frame).
+    setCanvasVisibleImmediate(false);
+
     const selector = new TransitionSelector();
 
     let cssW = container.clientWidth || 1200;
     let cssH = container.clientHeight || 700;
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let dpr = Math.min(window.devicePixelRatio || 1, 1.5);
 
     let phase: EnginePhase = "display";
     let currentIdx = 0;
@@ -150,7 +181,8 @@ export function HeroParticleSlideshow({
     let pendingEffect: TransitionEffectId | null = null;
     let activeTransition: TransitionInstance | null = null;
     let precomputedTransition: TransitionInstance | null = null;
-    let pendingCanvasHideFrames = 0;
+    let pendingHideForIndex: number | null = null;
+    let pendingHideDeadline = 0;
     let rafId = 0;
     let destroyed = false;
 
@@ -174,9 +206,12 @@ export function HeroParticleSlideshow({
     motionMq.addEventListener("change", onMotionChange);
 
     const resizeCanvas = () => {
-      cssW = Math.max(1, Math.round(container.clientWidth));
-      cssH = Math.max(1, Math.round(container.clientHeight));
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const nextW = Math.max(1, Math.round(container.clientWidth));
+      const nextH = Math.max(1, Math.round(container.clientHeight));
+      const sizeChanged = Math.abs(nextW - cssW) > 4 || Math.abs(nextH - cssH) > 4;
+      cssW = nextW;
+      cssH = nextH;
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
 
       canvas.width = Math.max(1, Math.round(cssW * dpr));
       canvas.height = Math.max(1, Math.round(cssH * dpr));
@@ -184,7 +219,7 @@ export function HeroParticleSlideshow({
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
 
-      if (precomputedTransition) {
+      if (sizeChanged && precomputedTransition) {
         precomputedTransition.dispose();
         precomputedTransition = null;
       }
@@ -223,8 +258,12 @@ export function HeroParticleSlideshow({
       drawSolidBlack();
       drawContained(loadedImgs[currentIdx], 1);
       applyBoundsForImg(loadedImgs[currentIdx]);
+      activeIndexRef.current = currentIdx;
       setActiveIndex(currentIdx);
-      pendingCanvasHideFrames = 3;
+      // Hold canvas until the DOM <img> has actually decoded the new slide
+      // (prevents flash/black gap when decode or proxy fetch is slow).
+      pendingHideForIndex = currentIdx;
+      pendingHideDeadline = now + 900;
     };
 
     const startTransition = (now: number): boolean => {
@@ -243,7 +282,7 @@ export function HeroParticleSlideshow({
 
       nextIdx = toIdx;
       phaseStartTs = now;
-      pendingCanvasHideFrames = 0;
+      pendingHideForIndex = null;
 
       // Keep CTAs strictly within the shared confines of outgoing & incoming pictures
       applyBoundsForImg(fromImg, toImg);
@@ -257,7 +296,7 @@ export function HeroParticleSlideshow({
         phase = "reduced-crossfade";
         drawSolidBlack();
         drawContained(fromImg, 1);
-        setCanvasVisible(true);
+        setCanvasVisibleImmediate(true);
         return true;
       }
 
@@ -292,14 +331,14 @@ export function HeroParticleSlideshow({
         phase = "reduced-crossfade";
         drawSolidBlack();
         drawContained(fromImg, 1);
-        setCanvasVisible(true);
+        setCanvasVisibleImmediate(true);
         return true;
       }
 
       phase = "transitioning";
       // Render exact Frame 0 (outgoing intact over #000000) before revealing canvas
       activeTransition.render(ctx, toImg, 0);
-      setCanvasVisible(true);
+      setCanvasVisibleImmediate(true);
       return true;
     };
 
@@ -310,9 +349,37 @@ export function HeroParticleSlideshow({
       resizeCanvas();
       if (
         phase === "transitioning" &&
-        (Math.abs(cssW - prevW) > 8 || Math.abs(cssH - prevH) > 8)
+        (Math.abs(cssW - prevW) > 4 || Math.abs(cssH - prevH) > 4)
       ) {
-        completeTransition(performance.now());
+        // Recreate the in-flight effect at the new size, preserving progress,
+        // instead of hard-cutting to the final frame (avoids resize jump).
+        const now = performance.now();
+        const progress = clamp01((now - phaseStartTs) / TRANSITION_DURATION_MS);
+        const effect = activeTransition?.effect;
+        const fromIdx = activeTransition?.fromIndex ?? currentIdx;
+        if (activeTransition) {
+          activeTransition.dispose();
+          activeTransition = null;
+        }
+        let recreated: TransitionInstance | null = null;
+        if (effect) {
+          recreated = createTransitionInstance(
+            effect,
+            loadedImgs[fromIdx],
+            fromIdx,
+            cssW,
+            cssH,
+            dpr,
+            cycleCount,
+          );
+        }
+        if (recreated) {
+          activeTransition = recreated;
+          phaseStartTs = now - progress * TRANSITION_DURATION_MS;
+          recreated.render(ctx, loadedImgs[nextIdx], progress);
+        } else {
+          completeTransition(now);
+        }
       }
     });
     ro.observe(container);
@@ -320,10 +387,16 @@ export function HeroParticleSlideshow({
     const tick = (now: number) => {
       if (destroyed) return;
 
-      if (pendingCanvasHideFrames > 0) {
-        pendingCanvasHideFrames -= 1;
-        if (pendingCanvasHideFrames === 0 && phase === "display") {
-          setCanvasVisible(false);
+      if (pendingHideForIndex !== null && phase === "display" && canvasVisibleRef.current) {
+        const domImg = imgRef.current;
+        const imgReady =
+          domImg != null &&
+          domImg.complete &&
+          domImg.naturalWidth > 0 &&
+          activeIndexRef.current === pendingHideForIndex;
+        if (imgReady || now >= pendingHideDeadline) {
+          pendingHideForIndex = null;
+          setCanvasVisibleImmediate(false);
         }
       }
 
@@ -353,9 +426,14 @@ export function HeroParticleSlideshow({
           }
         }
 
-        // Trigger Phase 3 at exactly 7,000 ms
+        // Trigger Phase 3 at exactly DISPLAY_DURATION_MS
         if (elapsed >= DISPLAY_DURATION_MS) {
-          startTransition(now);
+          const started = startTransition(now);
+          if (!started && elapsed >= DISPLAY_DURATION_MS + 2000) {
+            // Images still not ready — force-advance so slideshow never freezes.
+            nextIdx = (currentIdx + 1) % slideSrcs.length;
+            completeTransition(now);
+          }
         }
       } else if (phase === "transitioning") {
         const progress = clamp01(elapsed / TRANSITION_DURATION_MS);
@@ -468,7 +546,8 @@ export function HeroParticleSlideshow({
           style={{
             backgroundColor: "#000000",
             opacity: canvasVisible ? 1 : 0,
-            willChange: "contents",
+            visibility: canvasVisible ? "visible" : "hidden",
+            willChange: "opacity",
           }}
         />
       </div>
@@ -476,7 +555,7 @@ export function HeroParticleSlideshow({
       {/* Image-confined overlay: locks gradient, CTA buttons, and slide indicator strictly inside the displayed picture edges */}
       <div
         ref={overlayRef}
-        className="pointer-events-none absolute z-20 flex flex-col items-center justify-end overflow-hidden text-center text-white transition-[width,top,height] duration-500 ease-out"
+        className={`pointer-events-none absolute z-20 flex flex-col items-center justify-end overflow-hidden text-center text-white transition-opacity duration-300 ${overlayReady ? "opacity-100" : "opacity-0"}`}
         style={{
           left: "50%",
           top: 0,
