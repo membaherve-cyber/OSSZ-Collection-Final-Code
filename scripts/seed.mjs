@@ -194,7 +194,7 @@ async function main() {
     const blocks = [
       ["hero", "", "Bring Out The Class in You", "Hand-finished silks and quiet tailoring, made in our Ange Raphael atelier and delivered across Cameroon.", L(SCENES[0]), "Discover our collections", "/collections", 0],
       ["banner", "Atelier Essentials", "The pieces you will keep for a decade", "Precise tailoring in honest fabric — the quiet backbone of the OSSZ wardrobe.", L(SCENES[2]), "Shop essentials", "/collections/atelier-essentials", 1],
-      ["quote", "Our promise", "Fitted in person, wherever you are", "Book a private styling appointment in Akwa, or let our concierge guide you online.", L(SCENES[4]), "Book an appointment", "/appointments", 2],
+      ["quote", "Our promise", "Fitted in person, wherever you are", "Book a private styling appointment at Ange Raphaël, or let our concierge guide you online.", L(SCENES[4]), "Book an appointment", "/appointments", 2],
     ];
     for (const b of blocks) {
       await client.query(
@@ -244,7 +244,7 @@ async function main() {
       ["Returns", "What is your returns policy?", "Unworn pieces may be returned within fourteen days with their tags attached, for exchange or store credit. Beaded and made-to-measure pieces are final sale.", 5],
       ["Returns", "Do you offer alterations?", "Yes — alterations on OSSZ pieces are complimentary within thirty days of purchase, by appointment at the boutique.", 6],
       ["Sizing", "How do your sizes run?", "Our ready-to-wear runs true to size with a generous ease through the shoulder. If you are between sizes, our concierge or a stylist will gladly advise.", 7],
-      ["General", "Where is the boutique?", "Ange Raphael, Douala — Cameroon. We are open Monday to Friday 9:00–18:00, Saturday 9:00–13:00, and on Sunday by appointment.", 8],
+      ["General", "Where is the boutique?", "Ange Raphaël, behind University of Douala, Campus 1, Douala, Cameroon. We are open Monday to Friday 9:00–18:00, Saturday 9:00–13:00, and on Sunday by appointment.", 8],
     ];
     for (const [category, question, answer, sort] of faqs) {
       await client.query(
@@ -276,7 +276,7 @@ async function main() {
     // Settings
     const settings = [
       ["whatsapp_number", "+237650000000"],
-      ["store_address", "Boulevard de la Liberté, Akwa — Douala, Cameroon"],
+      ["store_address", "Ange Raphaël, behind University of Douala, Campus 1, Douala, Cameroon"],
       ["business_hours", "Monday–Saturday, 9:00–19:00 · Sunday by appointment"],
       ["concierge_greeting", "Good day, and welcome to OSSZ Collections. I am the OSSZ Concierge — how may I assist you today?"],
       ["contact_email", "hello@osszcollections.cm"],

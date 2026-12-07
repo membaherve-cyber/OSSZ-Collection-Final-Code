@@ -13,7 +13,7 @@ export default async function AboutPage() {
       <section className="relative h-[56vh] min-h-[380px] overflow-hidden bg-clay">
         <Image
           src="https://images.pexels.com/photos/35045844/pexels-photo-35045844.jpeg?auto=compress&cs=tinysrgb&fit=crop&h=900&w=1600"
-          alt="Inside the OSSZ boutique in Ange Raphael, Douala"
+          alt="Inside the OSSZ boutique at Ange Raphaël, behind University of Douala, Campus 1, Douala"
           fill priority sizes="100vw" quality={65} className="object-cover object-top opacity-90"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-black/70 to-black/10" />

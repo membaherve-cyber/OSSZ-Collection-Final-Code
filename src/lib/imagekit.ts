@@ -4,6 +4,7 @@ import { eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   collections,
+  couponPromotionalMedia,
   coupons,
   homeBlocks,
   imagekitAssets,
@@ -193,8 +194,9 @@ export async function isMediaUrlStillReferenced(url: string): Promise<boolean> {
     return true;
   }
 
-  // Also check optional video_url columns, home_blocks.slides JSONB array, and coupons.bannerImageUrl
-  const [colVid, jpVid, hbVid, hbSlides, couponBanner] = await Promise.all([
+  // Also check video_url columns, home_blocks.slides JSONB array, coupons.bannerImageUrl,
+  // and coupon_promotional_media (media_url & poster_url) so shared assets are never deleted.
+  const [colVid, jpVid, hbVid, hbSlides, couponBanner, promoMedia, promoPoster] = await Promise.all([
     db.select({ id: collections.id }).from(collections).where(eq(collections.videoUrl, target)).limit(1),
     db.select({ id: journalPosts.id }).from(journalPosts).where(eq(journalPosts.videoUrl, target)).limit(1),
     db.select({ id: homeBlocks.id }).from(homeBlocks).where(eq(homeBlocks.videoUrl, target)).limit(1),
@@ -204,6 +206,16 @@ export async function isMediaUrlStillReferenced(url: string): Promise<boolean> {
       .where(sql`${homeBlocks.slides} @> ${JSON.stringify([target])}::jsonb`)
       .limit(1),
     db.select({ id: coupons.id }).from(coupons).where(eq(coupons.bannerImageUrl, target)).limit(1),
+    db
+      .select({ id: couponPromotionalMedia.id })
+      .from(couponPromotionalMedia)
+      .where(eq(couponPromotionalMedia.mediaUrl, target))
+      .limit(1),
+    db
+      .select({ id: couponPromotionalMedia.id })
+      .from(couponPromotionalMedia)
+      .where(eq(couponPromotionalMedia.posterUrl, target))
+      .limit(1),
   ]);
 
   return (
@@ -211,8 +223,39 @@ export async function isMediaUrlStillReferenced(url: string): Promise<boolean> {
     jpVid.length > 0 ||
     hbVid.length > 0 ||
     hbSlides.length > 0 ||
-    couponBanner.length > 0
+    couponBanner.length > 0 ||
+    promoMedia.length > 0 ||
+    promoPoster.length > 0
   );
+}
+
+/**
+ * Verifies an uploaded ImageKit delivery URL is reachable over HTTPS before
+ * confirming upload completion and removing any local temporary staged copy.
+ */
+export async function verifyImageKitUrlAccessible(url: string): Promise<boolean> {
+  if (!url || !url.startsWith("https://ik.imagekit.io/")) return false;
+  try {
+    const head = await fetch(url, {
+      method: "HEAD",
+      redirect: "follow",
+      signal: AbortSignal.timeout(8000),
+    });
+    if (head.ok) return true;
+    // Some CDN edges disallow HEAD; confirm with a 1-byte Range GET
+    if (head.status === 405 || head.status === 403) {
+      const get = await fetch(url, {
+        method: "GET",
+        headers: { Range: "bytes=0-0" },
+        redirect: "follow",
+        signal: AbortSignal.timeout(8000),
+      });
+      return get.ok || get.status === 206;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 /**

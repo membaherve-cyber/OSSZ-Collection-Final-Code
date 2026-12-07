@@ -61,7 +61,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const emailBody = `Dear ${msg.name},\n\n${reply}\n\nWith warm regards,\nOSSZ Collections\nAnge Raphael, Douala, Cameroon\nhttps://osszcollection.com`;
+  const emailBody = `Dear ${msg.name},\n\n${reply}\n\nWith warm regards,\nOSSZ Collections\nAnge Raphaël, behind University of Douala, Campus 1, Douala, Cameroon\nhttps://osszcollection.com`;
 
   let emailResult: Awaited<ReturnType<typeof sendEmail>> | null = null;
   let waQueued = false;

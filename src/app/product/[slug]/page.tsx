@@ -11,6 +11,7 @@ import { AddToCart } from "@/components/add-to-cart";
 import { ProductGallery } from "@/components/product-gallery";
 import { ProductGrid } from "@/components/product-grid";
 import { computeProductPromoPricing } from "@/lib/offers";
+import { PromoMediaStrip } from "@/components/promo-media-strip";
 import { formatDate, formatXAF, waLink } from "@/lib/utils";
 import { t, pick } from "@/lib/i18n-pages";
 
@@ -202,6 +203,16 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
           </div>
         </div>
       </div>
+
+      {/* 6. Individual Product Pages promotional media */}
+      <PromoMediaStrip
+        placement="product_pages"
+        productId={data.product.id}
+        categoryId={data.product.categoryId}
+        collectionId={data.product.collectionId}
+        compact
+        className="mt-12"
+      />
 
       <section className="mt-20">
         <h2 className="display text-2xl">{t(locale, "pdp.alsoLike")}</h2>

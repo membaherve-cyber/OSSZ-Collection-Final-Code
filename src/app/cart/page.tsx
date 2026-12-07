@@ -51,7 +51,8 @@ export default async function CartPage() {
     <div className="wrap py-12 md:py-16">
       <h1 className="display text-4xl">{t(locale, "cart.title")}</h1>
 
-      <PromoMediaStrip placement="cart" compact className="mt-6" />
+      {/* 8. Cart Page promotional media */}
+      <PromoMediaStrip placement="cart_page" compact className="mt-6" />
 
       {cart.couponNotice ? (
         <div

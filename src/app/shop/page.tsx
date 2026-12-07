@@ -7,6 +7,7 @@ import { EmptyState } from "@/components/ui";
 import { formatXAF } from "@/lib/utils";
 import { getLocale } from "@/lib/locale-server";
 import { t } from "@/lib/i18n-pages";
+import { PromoMediaStrip } from "@/components/promo-media-strip";
 
 export const dynamic = "force-dynamic";
 
@@ -86,8 +87,23 @@ export default async function ShopPage({
     [t(locale, "shop.above"), "250000", undefined],
   ];
 
+  const activeCategoryObj = filters.category
+    ? facets.categories.find((c) => c.slug === filters.category)
+    : undefined;
+
   return (
     <div className="wrap py-12 md:py-16">
+      {/* 5. Shop / Collections Page promotional media */}
+      <PromoMediaStrip placement="shop_collections" compact className="mb-8" />
+      {/* 7. Product Category Pages promotional media (shown when browsing a category) */}
+      {filters.category ? (
+        <PromoMediaStrip
+          placement="category_pages"
+          categoryId={activeCategoryObj?.id ?? null}
+          compact
+          className="mb-8"
+        />
+      ) : null}
       <header className="max-w-2xl">
         <p className="eyebrow">{t(locale, "shop.eyebrow")}</p>
         <h1 className="display mt-2 text-4xl md:text-5xl">{t(locale, "shop.title")}</h1>

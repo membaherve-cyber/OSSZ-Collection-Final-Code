@@ -7,6 +7,7 @@ import { collections } from "@/db/schema";
 import { SectionHead } from "@/components/ui";
 import { getLocale } from "@/lib/locale-server";
 import { t, pick } from "@/lib/i18n-pages";
+import { PromoMediaStrip } from "@/components/promo-media-strip";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Collections" };
@@ -19,6 +20,8 @@ export default async function CollectionsPage() {
   return (
     <div className="wrap py-14">
       <SectionHead eyebrow={t(locale, "cols.eyebrow")} title={t(locale, "cols.title")} intro={t(locale, "cols.intro")} />
+      {/* 5. Shop / Collections Page promotional media */}
+      <PromoMediaStrip placement="shop_collections" compact className="mt-8" />
       <div className="mt-12 space-y-16">
         {rows.map((collection, index) => (
           <article key={collection.id} className={`grid items-center gap-8 md:grid-cols-2 ${index % 2 ? "md:[&>a]:order-2" : ""}`}>

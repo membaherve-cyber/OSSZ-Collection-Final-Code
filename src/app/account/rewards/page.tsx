@@ -9,6 +9,7 @@ import {
   parseLoyaltyConfig,
 } from "@/lib/offers";
 import { Stat } from "@/components/ui";
+import { PromoMediaStrip } from "@/components/promo-media-strip";
 import { formatDate, formatDateTime, formatXAF } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
@@ -84,6 +85,9 @@ export default async function AccountRewardsPage() {
           }
         />
       </div>
+
+      {/* 10. Loyalty and Rewards Section promotional media */}
+      <PromoMediaStrip placement="loyalty_rewards" compact />
 
       {/* Program Rules & Tier Status */}
       <section className="card p-6">

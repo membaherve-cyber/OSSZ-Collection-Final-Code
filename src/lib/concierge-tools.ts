@@ -1303,14 +1303,14 @@ export const KNOWLEDGE_BASE: KbEntry[] = [
   {
     topic: "location",
     keywords: ["where", "located", "address", "location", "boutique", "store", "shop", "open", "hours", "horaires", "hour"],
-    en: "Our boutique and atelier are at Ange Raphael, Douala, Cameroon. Opening hours: Monday to Friday 9:00–18:00, Saturday 9:00–13:00, closed Sunday (appointments by arrangement).",
-    fr: "Notre boutique et atelier se trouvent à Ange Raphael, Douala, Cameroun. Horaires : lundi à vendredi 9h00–18h00, samedi 9h00–13h00, fermé le dimanche (sur rendez-vous).",
+    en: "Our boutique and atelier are at Ange Raphaël, behind University of Douala, Campus 1, Douala, Cameroon. Opening hours: Monday to Friday 9:00–18:00, Saturday 9:00–13:00, closed Sunday (appointments by arrangement).",
+    fr: "Notre boutique et atelier se trouvent à Ange Raphaël, derrière l'Université de Douala, Campus 1, Douala, Cameroun. Horaires : lundi à vendredi 9h00–18h00, samedi 9h00–13h00, fermé le dimanche (sur rendez-vous).",
   },
   {
     topic: "contact",
-    keywords: ["contact", "whatsapp", "phone", "call", "email", "info@osszcollection", "facebook", "instagram", "theossz", "contacter", "telephone"],
-    en: "You can reach the OSSZ team on WhatsApp at +237 694 068 219 or +237 651 468 831, by email at info@osszcollection.com, on Facebook as OSSZ Collection, and on Instagram as @theossz__. For anything urgent, WhatsApp is fastest.",
-    fr: "Vous pouvez joindre l'équipe OSSZ sur WhatsApp au +237 694 068 219 ou +237 651 468 831, par e-mail à info@osszcollection.com, sur Facebook en tant que OSSZ Collection, et sur Instagram @theossz__. Pour toute urgence, WhatsApp est le plus rapide.",
+    keywords: ["contact", "whatsapp", "phone", "call", "email", "info@osszcollection", "facebook", "instagram", "tiktok", "theossz", "mrossz", "osszcollection", "contacter", "telephone"],
+    en: "You can reach the OSSZ team on WhatsApp at +237 694 068 219 or +237 651 468 831, by email at info@osszcollection.com, on Facebook (https://www.facebook.com/osszcollection), on Instagram (https://www.instagram.com/theossz__), and on TikTok (https://www.tiktok.com/@mrossz). For anything urgent, WhatsApp is fastest.",
+    fr: "Vous pouvez joindre l'équipe OSSZ sur WhatsApp au +237 694 068 219 ou +237 651 468 831, par e-mail à info@osszcollection.com, sur Facebook (https://www.facebook.com/osszcollection), sur Instagram (https://www.instagram.com/theossz__) et sur TikTok (https://www.tiktok.com/@mrossz). Pour toute urgence, WhatsApp est le plus rapide.",
   },
   {
     topic: "appointments",
@@ -1745,8 +1745,8 @@ export async function fallbackReply(
     // (e.g. contact, appointments) that might also be relevant.
     const kb = kbMatchExcluding(text, ["location"]);
     const loc = french
-      ? "Notre boutique et atelier se trouvent à Ange Raphael, Douala, Cameroun. Horaires : lundi à vendredi 9h00–18h00, samedi 9h00–13h00, fermé le dimanche (sur rendez-vous)."
-      : "Our boutique and atelier are at Ange Raphael, Douala, Cameroon. Opening hours: Monday to Friday 9:00–18:00, Saturday 9:00–13:00, closed Sunday (appointments by arrangement).";
+      ? "Notre boutique et atelier se trouvent à Ange Raphaël, derrière l'Université de Douala, Campus 1, Douala, Cameroun. Horaires : lundi à vendredi 9h00–18h00, samedi 9h00–13h00, fermé le dimanche (sur rendez-vous)."
+      : "Our boutique and atelier are at Ange Raphaël, behind University of Douala, Campus 1, Douala, Cameroon. Opening hours: Monday to Friday 9:00–18:00, Saturday 9:00–13:00, closed Sunday (appointments by arrangement).";
     return { reply: loc + (kb ? `\n\n${french ? kb.fr : kb.en}` : ""), escalated: false };
   }
 

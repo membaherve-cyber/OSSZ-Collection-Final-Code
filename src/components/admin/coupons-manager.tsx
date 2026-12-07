@@ -35,7 +35,6 @@ import {
   toggleCouponAction,
 } from "@/lib/admin-actions";
 import {
-  BANNER_PLACEMENT_OPTIONS,
   COUPON_STATUS_LABELS,
   COUPON_TYPE_LABELS,
   DELIVERY_METHOD_OPTIONS,
@@ -51,11 +50,18 @@ import {
   type RedemptionStatus,
   type SerializedCoupon,
 } from "@/lib/discount-types";
+import type { SerializedPromoMedia } from "@/lib/promo-media-types";
 import {
   SearchableMultiSelect,
   type MultiSelectOption,
 } from "@/components/admin/searchable-multi-select";
-import { MediaUploadField } from "@/components/admin/media-upload-field";
+import {
+  PromoMediaFormCard,
+  createEmptyPromoMediaDraft,
+  serializedToPromoMediaDraft,
+  type PromoMediaDraft,
+} from "@/components/admin/promo-media-editor";
+import { PromoMediaOverview } from "@/components/admin/promo-media-overview";
 import { formatDate, formatDateTime, formatXAF } from "@/lib/utils";
 
 type CatalogOptions = {
@@ -102,6 +108,7 @@ type FormDraft = {
   campaignName: string;
   bannerImageUrl: string;
   bannerPlacements: string[];
+  promotionalMedia: PromoMediaDraft[];
   tiers: DiscountTier[];
 };
 
@@ -158,6 +165,7 @@ function emptyDraft(): FormDraft {
     campaignName: "",
     bannerImageUrl: "",
     bannerPlacements: [],
+    promotionalMedia: [],
     tiers: [
       { minQty: 2, minSubtotal: 0, mode: "percentage", value: 5 },
       { minQty: 3, minSubtotal: 0, mode: "percentage", value: 10 },
@@ -202,6 +210,7 @@ function couponToDraft(c: SerializedCoupon): FormDraft {
     campaignName: c.campaignName || "",
     bannerImageUrl: c.bannerImageUrl || "",
     bannerPlacements: [...(c.bannerPlacements ?? [])],
+    promotionalMedia: [],
     tiers:
       c.tiers.length > 0
         ? c.tiers.map((t) => ({ ...t }))
@@ -331,6 +340,7 @@ function formatScopeSummary(c: SerializedCoupon): string[] {
 
 export function CouponsManager({
   coupons,
+  promoMedia = [],
   analytics,
   initialAnalyticsFilters,
   catalog,
@@ -338,6 +348,7 @@ export function CouponsManager({
   activePromoProductsCount = 0,
 }: {
   coupons: SerializedCoupon[];
+  promoMedia?: SerializedPromoMedia[];
   analytics: CouponAnalyticsDashboard;
   initialAnalyticsFilters: {
     from: string;
@@ -550,8 +561,20 @@ export function CouponsManager({
     setEditorOpen(true);
   }
 
+  const mediaCountByCouponId = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const m of promoMedia) {
+      map.set(m.couponId, (map.get(m.couponId) ?? 0) + 1);
+    }
+    return map;
+  }, [promoMedia]);
+
   function openEdit(c: SerializedCoupon) {
     const next = couponToDraft(c);
+    const attached = promoMedia
+      .filter((m) => m.couponId === c.id)
+      .map(serializedToPromoMediaDraft);
+    next.promotionalMedia = attached;
     setDraft(next);
     setFormError("");
     setShowExclusions(
@@ -645,6 +668,39 @@ export function CouponsManager({
       fd.set("campaignName", draft.campaignName.trim());
       fd.set("bannerImageUrl", draft.bannerImageUrl.trim());
       fd.set("bannerPlacements", JSON.stringify(draft.bannerPlacements));
+      fd.set("promotionalMediaManaged", "1");
+      const preparedMedia = draft.promotionalMedia
+        .filter((m) => Boolean(m.mediaUrl.trim()))
+        .map((m, i) => ({
+          id: m.id,
+          campaignName: m.campaignName.trim() || draft.campaignName.trim(),
+          mediaType: m.mediaType,
+          mediaUrl: m.mediaUrl.trim(),
+          posterUrl: m.posterUrl.trim(),
+          imagekitFileId: m.imagekitFileId.trim(),
+          contentHash: m.contentHash.trim(),
+          mimeType: m.mimeType.trim(),
+          fileSize: m.fileSize || 0,
+          width: m.width,
+          height: m.height,
+          altText: m.altText.trim(),
+          heading: m.heading.trim(),
+          description: m.description.trim(),
+          displayLocations: m.displayLocations,
+          showDesktop: m.showDesktop,
+          showMobile: m.showMobile,
+          sortOrder: Number.isFinite(m.sortOrder) ? m.sortOrder : i,
+          priority: m.priority || 0,
+          startsAt: m.startsAt ? new Date(m.startsAt).toISOString() : null,
+          expiresAt: m.expiresAt ? new Date(m.expiresAt).toISOString() : null,
+          isActive: m.isActive,
+          destinationUrl: m.destinationUrl.trim(),
+          ctaLabel: m.ctaLabel.trim(),
+          ctaAction: m.ctaAction,
+          mutedAutoplay: m.mutedAutoplay,
+          showControls: m.showControls,
+        }));
+      fd.set("promotionalMedia", JSON.stringify(preparedMedia));
       fd.set("tiers", JSON.stringify(draft.tiers));
 
       const res = await saveCouponAction({ ok: false, message: "" }, fd);
@@ -723,6 +779,9 @@ export function CouponsManager({
             <Link href="/admin/homepage" className="text-ink-soft link-underline">
               Campaign announcements
             </Link>
+            <a href="#promotional-media" className="text-ink-soft link-underline">
+              Promotional media ({promoMedia.length}) ↓
+            </a>
             <a href="#loyalty-config" className="text-ink-soft link-underline">
               Loyalty rules ↓
             </a>
@@ -1265,6 +1324,15 @@ export function CouponsManager({
                               Private
                             </span>
                           ) : null}
+                          {(mediaCountByCouponId.get(c.id) ?? 0) > 0 ? (
+                            <span
+                              title="Attached promotional media assets"
+                              className="inline-flex items-center gap-0.5 rounded-full border border-accent/25 bg-[#fbf7f3] px-1.5 py-0.5 text-[0.6rem] text-accent"
+                            >
+                              <ImageIcon className="h-2.5 w-2.5" />
+                              {mediaCountByCouponId.get(c.id)} media
+                            </span>
+                          ) : null}
                         </div>
                         {c.description ? (
                           <p className="mt-1 truncate text-[0.7rem] text-muted" title={c.description}>
@@ -1536,6 +1604,18 @@ export function CouponsManager({
           </div>
         </>
       )}
+
+      {/* Embedded Promotional Media Overview Section (§7) */}
+      <PromoMediaOverview
+        mediaItems={promoMedia}
+        couponOptions={coupons.map((c) => ({
+          id: c.id,
+          code: c.code,
+          name: c.name,
+          isAutomatic: c.isAutomatic,
+        }))}
+        onToast={(msg) => setToast(msg)}
+      />
 
       {/* Delete Confirmation Modal */}
       {confirmDeleteId !== null ? (
@@ -2419,55 +2499,71 @@ export function CouponsManager({
                 </div>
               </div>
 
-              {/* 8. Promotional Banner Media (ImageKit) & Website Placements */}
+              {/* 8. Dedicated Promotional Media & Infographics Section (Prompt 2) */}
               <div className="card space-y-4 p-5">
-                <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-ink">
-                  <ImageIcon className="h-3.5 w-3.5 text-accent" />
-                  8 · Promotional banner media (optional)
-                </h3>
-                <MediaUploadField
-                  key={`banner-${draft.id ?? "new"}`}
-                  name="bannerImageUrl"
-                  folder="promotions"
-                  mode="image"
-                  defaultValue={draft.bannerImageUrl}
-                  label="Promotional banner image"
-                  hint="Uploaded directly to ImageKit (/ossz/promotions/). Replaced images are cleaned up only after saving."
-                  onChangeUrl={(url) => setDraft((d) => ({ ...d, bannerImageUrl: url }))}
-                />
-                <div>
-                  <span className="label">Display locations (when active &amp; public)</span>
-                  <div className="mt-1 grid gap-2 sm:grid-cols-2">
-                    {BANNER_PLACEMENT_OPTIONS.map((opt) => {
-                      const checked = draft.bannerPlacements.includes(opt.value);
-                      return (
-                        <label
-                          key={opt.value}
-                          className={`flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-xs ${
-                            checked
-                              ? "border-ink bg-[#fbf7f3] text-ink"
-                              : "border-line bg-paper text-ink-soft"
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => {
-                              const on = e.target.checked;
-                              setDraft((d) => ({
-                                ...d,
-                                bannerPlacements: on
-                                  ? [...d.bannerPlacements, opt.value]
-                                  : d.bannerPlacements.filter((v) => v !== opt.value),
-                              }));
-                            }}
-                          />
-                          <span>{opt.label}</span>
-                        </label>
-                      );
-                    })}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-ink">
+                      <ImageIcon className="h-3.5 w-3.5 text-accent" />
+                      8 · Promotional media &amp; infographics (optional)
+                    </h3>
+                    <p className="mt-1 text-[0.7rem] text-muted">
+                      Upload banners, infographics (JPG, PNG, WebP, GIF via ImageKit) or videos
+                      (MP4, WebM), preview before saving, and pick exact display locations.
+                    </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft((d) => ({
+                        ...d,
+                        promotionalMedia: [
+                          ...d.promotionalMedia,
+                          createEmptyPromoMediaDraft(d.campaignName, d.id ?? undefined),
+                        ],
+                      }))
+                    }
+                    className="btn btn-secondary btn-sm shrink-0 !text-[0.65rem]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add media
+                  </button>
                 </div>
+
+                {draft.promotionalMedia.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-line bg-[#fafafa] px-4 py-6 text-center text-xs text-muted">
+                    No promotional media attached to this coupon yet. Click{" "}
+                    <strong className="text-ink">Add media</strong> to upload an infographic,
+                    banner, or promotional video.
+                  </p>
+                ) : (
+                  <div className="space-y-4">
+                    {draft.promotionalMedia.map((mediaDraft, idx) => (
+                      <PromoMediaFormCard
+                        key={mediaDraft.clientKey}
+                        value={mediaDraft}
+                        indexLabel={`Media #${idx + 1}`}
+                        isCouponAutomatic={draft.type === "automatic"}
+                        onChange={(updated) =>
+                          setDraft((d) => ({
+                            ...d,
+                            promotionalMedia: d.promotionalMedia.map((item) =>
+                              item.clientKey === updated.clientKey ? updated : item,
+                            ),
+                          }))
+                        }
+                        onRemove={() =>
+                          setDraft((d) => ({
+                            ...d,
+                            promotionalMedia: d.promotionalMedia.filter(
+                              (item) => item.clientKey !== mediaDraft.clientKey,
+                            ),
+                          }))
+                        }
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 

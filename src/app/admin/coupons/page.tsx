@@ -19,6 +19,7 @@ import { ActionForm } from "@/components/action-form";
 import { guardPage } from "@/lib/guard";
 import { getSettings } from "@/lib/store";
 import { getCouponAnalyticsDashboard, serializeCoupon } from "@/lib/discounts";
+import { listAllAdminPromoMedia } from "@/lib/promo-media";
 import type { RedemptionStatus } from "@/lib/discount-types";
 import {
   LOYALTY_BENEFIT_TEMPLATES,
@@ -65,6 +66,7 @@ export default async function CouponsPage({
     customerRows,
     settings,
     promoProducts,
+    promoMediaItems,
     balances,
     recentLoyalty,
   ] = await Promise.all([
@@ -121,6 +123,7 @@ export default async function CouponsPage({
       .orderBy(asc(users.fullName), asc(users.email)),
     getSettings(),
     listPromotionalProducts("en", now),
+    listAllAdminPromoMedia(now),
     db
       .select({
         userId: loyaltyTransactions.userId,
@@ -207,6 +210,7 @@ export default async function CouponsPage({
       {/* Advanced Discounts & Coupons Engine & Analytics */}
       <CouponsManager
         coupons={serializedCoupons}
+        promoMedia={promoMediaItems}
         analytics={analytics}
         initialAnalyticsFilters={{
           from: analyticsFrom,

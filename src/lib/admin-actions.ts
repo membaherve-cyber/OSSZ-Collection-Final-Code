@@ -7,6 +7,7 @@ import {
   appointments,
   auditLog,
   collections,
+  couponPromotionalMedia,
   coupons,
   deliveryZones,
   faqs,
@@ -25,7 +26,10 @@ import {
 } from "@/db/schema";
 import { canFulfilOrders, canManageCatalogue, getCurrentUser, hashPassword, isAdmin } from "@/lib/auth";
 import { isSafeHttpUrl, isSafeMediaOrLinkUrl } from "@/lib/file-validation";
-import { cleanupUnusedImageKitAssets } from "@/lib/imagekit";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { cleanupUnusedImageKitAssets, isMediaUrlStillReferenced } from "@/lib/imagekit";
+import { normalizeDisplayLocations } from "@/lib/promo-media-types";
 import { parseVideoLink } from "@/lib/social-video";
 import { ORDER_STATUSES, slugify } from "@/lib/utils";
 import { notifyOrderStatus } from "@/lib/notify";
@@ -1135,12 +1139,25 @@ export async function saveCouponAction(_prev: ActionState, formData: FormData): 
     await log(user.id, user.email, "coupon.create", `${name} (${code}) [${status}]`);
   }
 
-  revalidatePath("/");
-  revalidatePath("/admin/coupons");
-  revalidatePath("/offers-rewards");
-  revalidatePath("/account/rewards");
-  revalidatePath("/cart");
-  revalidatePath("/checkout");
+  // Sync inline Promotional Media list when managed inside the coupon Create/Edit drawer
+  if (formData.has("promotionalMediaManaged")) {
+    let savedCouponId = editId;
+    if (!savedCouponId) {
+      const inserted = (
+        await db.select({ id: coupons.id }).from(coupons).where(eq(coupons.code, code)).limit(1)
+      )[0];
+      savedCouponId = inserted?.id ?? 0;
+    }
+    if (savedCouponId > 0) {
+      await syncCouponPromotionalMediaList(
+        savedCouponId,
+        campaignName,
+        String(formData.get("promotionalMedia") ?? "[]"),
+      );
+    }
+  }
+
+  revalidateAllPromoPaths();
   return {
     ok: true,
     message:
@@ -1279,23 +1296,399 @@ export async function deleteCouponAction(id: number): Promise<ActionState> {
   )[0];
   if (!existing) return { ok: false, message: "Promotion not found." };
 
+  const attachedMedia = await db
+    .select({
+      mediaUrl: couponPromotionalMedia.mediaUrl,
+      posterUrl: couponPromotionalMedia.posterUrl,
+    })
+    .from(couponPromotionalMedia)
+    .where(eq(couponPromotionalMedia.couponId, cleanId));
+
   await db.delete(coupons).where(eq(coupons.id, cleanId));
-  if (existing.bannerImageUrl) {
-    await cleanupUnusedImageKitAssets([existing.bannerImageUrl]);
-  }
+
+  const urlsToCheck = [
+    existing.bannerImageUrl,
+    ...attachedMedia.flatMap((m) => [m.mediaUrl, m.posterUrl]),
+  ].filter(Boolean);
+  await cleanupRemovedPromoUrls(urlsToCheck);
+
   await log(
     user.id,
     user.email,
     "coupon.delete",
     `${existing.name || existing.code} (${existing.code})`,
   );
+  revalidateAllPromoPaths();
+  return { ok: true, message: `Promotion ${existing.code} deleted.` };
+}
+
+/* --------------------- Promotional Media (Prompt 2) ------------------ */
+
+function revalidateAllPromoPaths() {
   revalidatePath("/");
-  revalidatePath("/admin/coupons");
+  revalidatePath("/shop");
+  revalidatePath("/collections");
   revalidatePath("/offers-rewards");
-  revalidatePath("/account/rewards");
   revalidatePath("/cart");
   revalidatePath("/checkout");
-  return { ok: true, message: `Promotion ${existing.code} deleted.` };
+  revalidatePath("/account/rewards");
+  revalidatePath("/admin/coupons");
+}
+
+async function cleanupRemovedPromoUrls(urls: Array<string | null | undefined>) {
+  const clean = Array.from(
+    new Set(urls.map((u) => (typeof u === "string" ? u.trim() : "")).filter(Boolean)),
+  );
+  if (clean.length === 0) return;
+
+  // 1. Clean up unreferenced ImageKit assets (checks all 11 DB references incl. shared campaigns)
+  await cleanupUnusedImageKitAssets(clean);
+
+  // 2. Clean up unreferenced local uploaded videos (/uploads/videos/...)
+  for (const url of clean) {
+    if (!/^\/uploads\/videos\/[a-zA-Z0-9._-]+$/.test(url)) continue;
+    const stillUsed = await isMediaUrlStillReferenced(url);
+    if (stillUsed) continue;
+    const baseRoot =
+      process.env.VERCEL === "1" ? "/tmp" : path.join(process.cwd(), "public");
+    const target = path.join(baseRoot, url.replace(/^\/+/, ""));
+    await fs.unlink(target).catch(() => {});
+  }
+}
+
+type IncomingPromoMediaDraft = {
+  id?: number | null;
+  campaignName?: string;
+  mediaType?: string;
+  mediaUrl?: string;
+  posterUrl?: string;
+  imagekitFileId?: string;
+  contentHash?: string;
+  mimeType?: string;
+  fileSize?: number;
+  width?: number | null;
+  height?: number | null;
+  altText?: string;
+  heading?: string;
+  description?: string;
+  displayLocations?: string[];
+  showDesktop?: boolean;
+  showMobile?: boolean;
+  sortOrder?: number;
+  priority?: number;
+  startsAt?: string | null;
+  expiresAt?: string | null;
+  isActive?: boolean;
+  destinationUrl?: string;
+  ctaLabel?: string;
+  ctaAction?: string;
+  mutedAutoplay?: boolean;
+  showControls?: boolean;
+};
+
+async function syncCouponPromotionalMediaList(
+  couponId: number,
+  fallbackCampaignName: string,
+  rawJson: string,
+) {
+  let items: IncomingPromoMediaDraft[] = [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (Array.isArray(parsed)) items = parsed.slice(0, 12);
+  } catch {
+    return;
+  }
+
+  const prevRows = await db
+    .select()
+    .from(couponPromotionalMedia)
+    .where(eq(couponPromotionalMedia.couponId, couponId));
+  const prevById = new Map(prevRows.map((r) => [r.id, r]));
+  const retainedIds = new Set<number>();
+  const now = new Date();
+
+  for (let i = 0; i < items.length; i += 1) {
+    const it = items[i];
+    const mediaUrl = String(it?.mediaUrl ?? "").trim();
+    if (!mediaUrl || !isSafeMediaOrLinkUrl(mediaUrl)) continue;
+    const posterUrl = String(it?.posterUrl ?? "").trim();
+    const safePoster = posterUrl && isSafeMediaOrLinkUrl(posterUrl) ? posterUrl : "";
+    const dest = String(it?.destinationUrl ?? "").trim();
+    const safeDest = dest && isSafeMediaOrLinkUrl(dest) ? dest.slice(0, 300) : "";
+    const mediaType = it?.mediaType === "video" ? "video" : "image";
+
+    const startsTs = it?.startsAt ? Date.parse(String(it.startsAt)) : Number.NaN;
+    const endsTs = it?.expiresAt ? Date.parse(String(it.expiresAt)) : Number.NaN;
+    const startsAt = !Number.isNaN(startsTs) ? new Date(startsTs) : null;
+    const expiresAt =
+      !Number.isNaN(endsTs) && (!startsAt || endsTs > startsAt.getTime())
+        ? new Date(endsTs)
+        : null;
+
+    const record = {
+      couponId,
+      campaignName: String(it?.campaignName ?? fallbackCampaignName ?? "").trim().slice(0, 120),
+      mediaType,
+      mediaUrl,
+      posterUrl: safePoster,
+      imagekitFileId: String(it?.imagekitFileId ?? "").trim().slice(0, 160),
+      contentHash: String(it?.contentHash ?? "").trim().slice(0, 80),
+      mimeType: String(it?.mimeType ?? "").trim().slice(0, 80),
+      fileSize: Math.max(0, Math.trunc(Number(it?.fileSize ?? 0) || 0)),
+      width:
+        it?.width && Number.isFinite(Number(it.width)) && Number(it.width) > 0
+          ? Math.trunc(Number(it.width))
+          : null,
+      height:
+        it?.height && Number.isFinite(Number(it.height)) && Number(it.height) > 0
+          ? Math.trunc(Number(it.height))
+          : null,
+      altText: String(it?.altText ?? "").trim().slice(0, 220),
+      heading: String(it?.heading ?? "").trim().slice(0, 140),
+      description: String(it?.description ?? "").trim().slice(0, 400),
+      displayLocations: normalizeDisplayLocations(it?.displayLocations),
+      showDesktop: it?.showDesktop !== false,
+      showMobile: it?.showMobile !== false,
+      sortOrder: Number.isFinite(Number(it?.sortOrder)) ? Math.max(0, Math.trunc(Number(it?.sortOrder))) : i,
+      priority: Math.max(0, Math.trunc(Number(it?.priority ?? 0) || 0)),
+      startsAt,
+      expiresAt,
+      isActive: it?.isActive !== false,
+      destinationUrl: safeDest,
+      ctaLabel: String(it?.ctaLabel ?? "").trim().slice(0, 60),
+      ctaAction: it?.ctaAction === "apply_coupon" ? "apply_coupon" : "link",
+      mutedAutoplay: mediaType === "video" && Boolean(it?.mutedAutoplay),
+      showControls: mediaType === "video" ? it?.showControls !== false : true,
+      updatedAt: now,
+    };
+
+    const existingId = it?.id && Number.isInteger(Number(it.id)) && Number(it.id) > 0 ? Number(it.id) : 0;
+    if (existingId && prevById.has(existingId)) {
+      retainedIds.add(existingId);
+      await db
+        .update(couponPromotionalMedia)
+        .set(record)
+        .where(
+          and(
+            eq(couponPromotionalMedia.id, existingId),
+            eq(couponPromotionalMedia.couponId, couponId),
+          ),
+        );
+    } else {
+      await db.insert(couponPromotionalMedia).values(record);
+    }
+  }
+
+  // Delete removed rows for this coupon
+  const removedUrls: string[] = [];
+  for (const prev of prevRows) {
+    if (!retainedIds.has(prev.id)) {
+      await db.delete(couponPromotionalMedia).where(eq(couponPromotionalMedia.id, prev.id));
+      removedUrls.push(prev.mediaUrl, prev.posterUrl);
+    } else {
+      const updatedItem = items.find((x) => Number(x.id) === prev.id);
+      if (updatedItem && updatedItem.mediaUrl && updatedItem.mediaUrl.trim() !== prev.mediaUrl) {
+        removedUrls.push(prev.mediaUrl);
+      }
+      if (
+        updatedItem &&
+        typeof updatedItem.posterUrl === "string" &&
+        updatedItem.posterUrl.trim() !== prev.posterUrl
+      ) {
+        removedUrls.push(prev.posterUrl);
+      }
+    }
+  }
+
+  // Mirror first image into legacy coupons.banner_image_url for backwards compatibility
+  const firstImg = items.find(
+    (x) => (x.mediaType ?? "image") === "image" && x.mediaUrl && isSafeMediaOrLinkUrl(x.mediaUrl),
+  );
+  await db
+    .update(coupons)
+    .set({
+      bannerImageUrl: firstImg?.mediaUrl?.trim() ?? "",
+      bannerPlacements: firstImg ? normalizeDisplayLocations(firstImg.displayLocations) : [],
+    })
+    .where(eq(coupons.id, couponId));
+
+  // Post-DB-commit safe cleanup (never deletes shared ImageKit assets)
+  if (removedUrls.length > 0) {
+    await cleanupRemovedPromoUrls(removedUrls);
+  }
+}
+
+/** Create or edit/replace a single promotional media asset directly from the Media Overview tab. */
+export async function savePromoMediaAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const user = await requireRole("admin");
+  const editId = posInt(formData.get("id"));
+  const couponId = posInt(formData.get("couponId"));
+  if (!couponId) return { ok: false, message: "Select an associated coupon or campaign." };
+
+  const parentCoupon = (
+    await db
+      .select({ id: coupons.id, code: coupons.code, campaignName: coupons.campaignName })
+      .from(coupons)
+      .where(eq(coupons.id, couponId))
+      .limit(1)
+  )[0];
+  if (!parentCoupon) return { ok: false, message: "Associated coupon was not found." };
+
+  const mediaType = formData.get("mediaType") === "video" ? "video" : "image";
+  const mediaUrl = String(formData.get("mediaUrl") ?? "").trim();
+  if (!mediaUrl || !isSafeMediaOrLinkUrl(mediaUrl)) {
+    return { ok: false, message: "Please upload a valid promotional image or video before saving." };
+  }
+  const rawPoster = String(formData.get("posterUrl") ?? "").trim();
+  const posterUrl = rawPoster && isSafeMediaOrLinkUrl(rawPoster) ? rawPoster : "";
+  const rawDest = String(formData.get("destinationUrl") ?? "").trim();
+  if (rawDest && !isSafeMediaOrLinkUrl(rawDest)) {
+    return { ok: false, message: "Destination URL must be a site path (e.g. /shop) or https:// link." };
+  }
+
+  const startsAt = parseOptionalDate(formData.get("startsAt"));
+  const expiresAt = parseOptionalDate(formData.get("expiresAt"));
+  if (startsAt && expiresAt && expiresAt.getTime() <= startsAt.getTime()) {
+    return { ok: false, message: "Media expiry date & time must be after the start date & time." };
+  }
+
+  let parsedLocations: unknown = ["do_not_display"];
+  try {
+    parsedLocations = JSON.parse(String(formData.get("displayLocations") ?? '["do_not_display"]'));
+  } catch {
+    parsedLocations = ["do_not_display"];
+  }
+  const displayLocations = normalizeDisplayLocations(parsedLocations);
+
+  const showDesktop = formData.get("showDesktop") !== "false";
+  const showMobile = formData.get("showMobile") !== "false";
+  if (!showDesktop && !showMobile) {
+    return { ok: false, message: "Enable visibility on at least Desktop or Mobile." };
+  }
+
+  const record = {
+    couponId,
+    campaignName: String(formData.get("campaignName") ?? parentCoupon.campaignName ?? "")
+      .trim()
+      .slice(0, 120),
+    mediaType,
+    mediaUrl,
+    posterUrl,
+    imagekitFileId: String(formData.get("imagekitFileId") ?? "").trim().slice(0, 160),
+    contentHash: String(formData.get("contentHash") ?? "").trim().slice(0, 80),
+    mimeType: String(formData.get("mimeType") ?? "").trim().slice(0, 80),
+    fileSize: nonNegInt(formData.get("fileSize"), 0),
+    width: posInt(formData.get("width")) || null,
+    height: posInt(formData.get("height")) || null,
+    altText: String(formData.get("altText") ?? "").trim().slice(0, 220),
+    heading: String(formData.get("heading") ?? "").trim().slice(0, 140),
+    description: String(formData.get("description") ?? "").trim().slice(0, 400),
+    displayLocations,
+    showDesktop,
+    showMobile,
+    sortOrder: nonNegInt(formData.get("sortOrder"), 0),
+    priority: nonNegInt(formData.get("priority"), 0),
+    startsAt,
+    expiresAt,
+    isActive: formData.get("isActive") !== "false",
+    destinationUrl: rawDest.slice(0, 300),
+    ctaLabel: String(formData.get("ctaLabel") ?? "").trim().slice(0, 60),
+    ctaAction: formData.get("ctaAction") === "apply_coupon" ? "apply_coupon" : "link",
+    mutedAutoplay: mediaType === "video" && formData.get("mutedAutoplay") === "true",
+    showControls: mediaType === "video" ? formData.get("showControls") !== "false" : true,
+    updatedAt: new Date(),
+  };
+
+  if (editId) {
+    const prev = (
+      await db
+        .select({
+          id: couponPromotionalMedia.id,
+          mediaUrl: couponPromotionalMedia.mediaUrl,
+          posterUrl: couponPromotionalMedia.posterUrl,
+        })
+        .from(couponPromotionalMedia)
+        .where(eq(couponPromotionalMedia.id, editId))
+        .limit(1)
+    )[0];
+    if (!prev) return { ok: false, message: "Promotional media record not found." };
+
+    await db.update(couponPromotionalMedia).set(record).where(eq(couponPromotionalMedia.id, editId));
+
+    const replaced: string[] = [];
+    if (prev.mediaUrl && prev.mediaUrl !== mediaUrl) replaced.push(prev.mediaUrl);
+    if (prev.posterUrl && prev.posterUrl !== posterUrl) replaced.push(prev.posterUrl);
+    if (replaced.length > 0) await cleanupRemovedPromoUrls(replaced);
+
+    await log(user.id, user.email, "coupon.media.update", `${parentCoupon.code} media #${editId}`);
+  } else {
+    await db.insert(couponPromotionalMedia).values(record);
+    await log(user.id, user.email, "coupon.media.create", `${parentCoupon.code} (${mediaType})`);
+  }
+
+  revalidateAllPromoPaths();
+  return {
+    ok: true,
+    message: editId
+      ? `Promotional media updated for ${parentCoupon.code}.`
+      : `Promotional media added for ${parentCoupon.code}.`,
+  };
+}
+
+export async function togglePromoMediaAction(id: number): Promise<ActionState> {
+  const user = await requireRole("admin");
+  const cleanId = Math.trunc(Number(id));
+  if (!Number.isInteger(cleanId) || cleanId <= 0) {
+    return { ok: false, message: "Invalid media record." };
+  }
+  const existing = (
+    await db
+      .select({ id: couponPromotionalMedia.id, isActive: couponPromotionalMedia.isActive })
+      .from(couponPromotionalMedia)
+      .where(eq(couponPromotionalMedia.id, cleanId))
+      .limit(1)
+  )[0];
+  if (!existing) return { ok: false, message: "Promotional media record not found." };
+
+  const nextActive = !existing.isActive;
+  await db
+    .update(couponPromotionalMedia)
+    .set({ isActive: nextActive, updatedAt: new Date() })
+    .where(eq(couponPromotionalMedia.id, cleanId));
+  await log(user.id, user.email, "coupon.media.toggle", `Media #${cleanId} → ${nextActive ? "active" : "inactive"}`);
+  revalidateAllPromoPaths();
+  return { ok: true, message: nextActive ? "Promotional media activated." : "Promotional media hidden." };
+}
+
+export async function deletePromoMediaAction(id: number): Promise<ActionState> {
+  const user = await requireRole("admin");
+  const cleanId = Math.trunc(Number(id));
+  if (!Number.isInteger(cleanId) || cleanId <= 0) {
+    return { ok: false, message: "Invalid media record." };
+  }
+  const existing = (
+    await db
+      .select({
+        id: couponPromotionalMedia.id,
+        couponId: couponPromotionalMedia.couponId,
+        mediaUrl: couponPromotionalMedia.mediaUrl,
+        posterUrl: couponPromotionalMedia.posterUrl,
+      })
+      .from(couponPromotionalMedia)
+      .where(eq(couponPromotionalMedia.id, cleanId))
+      .limit(1)
+  )[0];
+  if (!existing) return { ok: false, message: "Promotional media record not found." };
+
+  await db.delete(couponPromotionalMedia).where(eq(couponPromotionalMedia.id, cleanId));
+  // Safely clears storage ONLY if zero other active campaigns/records still reference the URL
+  await cleanupRemovedPromoUrls([existing.mediaUrl, existing.posterUrl]);
+  await log(user.id, user.email, "coupon.media.delete", `Media #${cleanId}`);
+  revalidateAllPromoPaths();
+  return { ok: true, message: "Promotional media removed." };
 }
 
 /* ------------------------ Loyalty Program ---------------------------- */

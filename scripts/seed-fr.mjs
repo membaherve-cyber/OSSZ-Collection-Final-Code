@@ -194,7 +194,7 @@ const FAQ_FR = {
   "Where is the boutique?": [
     "Général",
     "Où se trouve la boutique ?",
-    "Ange Raphael, Douala — Cameroun. Nous sommes ouverts du lundi au vendredi de 9h00 à 18h00, le samedi de 9h00 à 13h00, et le dimanche sur rendez-vous.",
+    "Ange Raphaël, derrière l'Université de Douala, Campus 1, Douala, Cameroun. Nous sommes ouverts du lundi au vendredi de 9h00 à 18h00, le samedi de 9h00 à 13h00, et le dimanche sur rendez-vous.",
   ],
 };
 

@@ -492,7 +492,7 @@ export async function getCoupon(code: string) {
 
 export const SETTING_DEFAULTS: Record<string, string> = {
   whatsapp_number: "+237694068219",
-  store_address: "Ange Raphael, Douala, Cameroon",
+  store_address: "Ange Raphaël, behind University of Douala, Campus 1, Douala, Cameroon",
   business_hours: "Monday to Friday, 9:00am - 6pm. Saturday 9:00am - 1pm",
   concierge_greeting:
     "Good day, and welcome to OSSZ Collections. I am the OSSZ Concierge — how may I assist you today?",

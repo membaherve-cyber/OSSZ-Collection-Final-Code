@@ -916,7 +916,7 @@ export async function sendMessageReplyAction(_prev: ActionState, formData: FormD
     await sendEmail({
       to: msg.contact,
       subject: `OSSZ Collections — regarding your message`,
-      body: `Dear ${msg.name},\n\nThank you for reaching out to OSSZ Collections.\n\n${reply}\n\nWith warm regards,\nOSSZ Collections\nAnge Raphael, Douala, Cameroon\n\nhttps://osszcollections.cm`,
+      body: `Dear ${msg.name},\n\nThank you for reaching out to OSSZ Collections.\n\n${reply}\n\nWith warm regards,\nOSSZ Collections\nAnge Raphaël, behind University of Douala, Campus 1, Douala, Cameroon\n\nhttps://osszcollection.com`,
       orderId: null,
       appointmentId: null,
     });

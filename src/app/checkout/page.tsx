@@ -81,7 +81,8 @@ export default async function CheckoutPage({
         </p>
       </header>
 
-      <PromoMediaStrip placement="checkout" compact className="mt-6" />
+      {/* 9. Checkout Page promotional media */}
+      <PromoMediaStrip placement="checkout_page" compact className="mt-6" />
 
       {cart.couponNotice ? (
         <div

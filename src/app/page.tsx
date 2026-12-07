@@ -45,6 +45,9 @@ export default async function HomePage() {
 
   return (
     <>
+      {/* 1. Homepage Hero Section promotional media (renders null unless selected in Backoffice) */}
+      <PromoMediaStrip placement="homepage_hero" variant="hero" eager className="bg-[#11100f]" />
+
       {/* Cinematic Multi-Effect Hero Slideshow */}
       <HeroParticleSlideshow
         locale={locale}
@@ -54,8 +57,8 @@ export default async function HomePage() {
         bookLabel={t(locale, "home.bookCta")}
       />
 
-      {/* Active ImageKit promotional banners targeted to homepage (renders null when none) */}
-      <PromoMediaStrip placement="homepage" className="wrap pt-12" />
+      {/* 2. Homepage Promotional Banner (renders null unless selected in Backoffice) */}
+      <PromoMediaStrip placement="homepage_banner" className="wrap pt-12" />
 
       {/* New arrivals */}
       <section className="wrap py-20">
@@ -118,6 +121,9 @@ export default async function HomePage() {
         </div>
       </section>
 
+      {/* 3. Homepage Between Sections promotional media (renders null unless selected) */}
+      <PromoMediaStrip placement="homepage_between_sections" className="wrap pb-16" />
+
       {/* Collections */}
       <section className="bg-paper py-20">
         <div className="wrap">
@@ -127,6 +133,8 @@ export default async function HomePage() {
             href="/collections"
             hrefLabel={t(locale, "home.colsLink")}
           />
+          {/* 4. Homepage Collection Sections promotional media (renders null unless selected) */}
+          <PromoMediaStrip placement="homepage_collections" compact className="mt-8" />
           <div className="mt-10 grid gap-6 md:grid-cols-3">
             {cols.map((collection) => (
               <Link

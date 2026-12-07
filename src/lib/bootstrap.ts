@@ -239,6 +239,48 @@ export async function bootstrap(): Promise<void> {
         );
         CREATE INDEX IF NOT EXISTS coupon_attempts_coupon_idx ON public.coupon_attempts USING btree (coupon_id, created_at);
         CREATE INDEX IF NOT EXISTS coupon_attempts_outcome_idx ON public.coupon_attempts USING btree (outcome, created_at);
+        CREATE TABLE IF NOT EXISTS public.coupon_promotional_media (
+          id serial PRIMARY KEY,
+          coupon_id integer NOT NULL REFERENCES public.coupons(id) ON DELETE CASCADE,
+          campaign_name text NOT NULL DEFAULT '',
+          media_type text NOT NULL DEFAULT 'image',
+          media_url text NOT NULL,
+          poster_url text NOT NULL DEFAULT '',
+          imagekit_file_id text NOT NULL DEFAULT '',
+          content_hash text NOT NULL DEFAULT '',
+          mime_type text NOT NULL DEFAULT '',
+          file_size integer NOT NULL DEFAULT 0,
+          width integer,
+          height integer,
+          alt_text text NOT NULL DEFAULT '',
+          heading text NOT NULL DEFAULT '',
+          description text NOT NULL DEFAULT '',
+          display_locations jsonb NOT NULL DEFAULT '["do_not_display"]'::jsonb,
+          show_desktop boolean NOT NULL DEFAULT true,
+          show_mobile boolean NOT NULL DEFAULT true,
+          sort_order integer NOT NULL DEFAULT 0,
+          priority integer NOT NULL DEFAULT 0,
+          starts_at timestamp with time zone,
+          expires_at timestamp with time zone,
+          is_active boolean NOT NULL DEFAULT true,
+          destination_url text NOT NULL DEFAULT '',
+          cta_label text NOT NULL DEFAULT '',
+          cta_action text NOT NULL DEFAULT 'link',
+          muted_autoplay boolean NOT NULL DEFAULT false,
+          show_controls boolean NOT NULL DEFAULT true,
+          created_at timestamp with time zone NOT NULL DEFAULT now(),
+          updated_at timestamp with time zone NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS coupon_promo_media_coupon_idx ON public.coupon_promotional_media USING btree (coupon_id, sort_order);
+        CREATE INDEX IF NOT EXISTS coupon_promo_media_active_idx ON public.coupon_promotional_media USING btree (is_active, priority);
+        UPDATE public.settings
+          SET value = 'Ange Raphaël, behind University of Douala, Campus 1, Douala, Cameroon'
+          WHERE key = 'store_address'
+            AND (
+              value ILIKE '%Boulevard de la Liberté, Akwa%'
+              OR value ILIKE '%Boulevard de la Liberte, Akwa%'
+              OR trim(value) = 'Ange Raphael, Douala, Cameroon'
+            );
       `);
     } catch (error) {
       console.warn(`[ossz] schema sync skipped: ${(error as Error).message.slice(0, 200)}`);

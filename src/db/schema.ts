@@ -419,6 +419,51 @@ export const couponAttempts = pgTable("coupon_attempts", {
   index("coupon_attempts_outcome_idx").on(table.outcome, table.createdAt),
 ]);
 
+/**
+ * Promotional infographics, banners, and videos attached to coupons/campaigns.
+ * Managed directly inside the existing Discounts & Coupons Backoffice module.
+ */
+export const couponPromotionalMedia = pgTable("coupon_promotional_media", {
+  id: serial("id").primaryKey(),
+  couponId: integer("coupon_id")
+    .notNull()
+    .references(() => coupons.id, { onDelete: "cascade" }),
+  campaignName: text("campaign_name").notNull().default(""),
+  // image | video
+  mediaType: text("media_type").notNull().default("image"),
+  mediaUrl: text("media_url").notNull(),
+  posterUrl: text("poster_url").notNull().default(""),
+  imagekitFileId: text("imagekit_file_id").notNull().default(""),
+  contentHash: text("content_hash").notNull().default(""),
+  mimeType: text("mime_type").notNull().default(""),
+  fileSize: integer("file_size").notNull().default(0),
+  width: integer("width"),
+  height: integer("height"),
+  altText: text("alt_text").notNull().default(""),
+  heading: text("heading").notNull().default(""),
+  description: text("description").notNull().default(""),
+  // Subset of the 13 PROMOTIONAL DISPLAY LOCATION keys
+  displayLocations: jsonb("display_locations").$type<string[]>().notNull().default(["do_not_display"]),
+  showDesktop: boolean("show_desktop").notNull().default(true),
+  showMobile: boolean("show_mobile").notNull().default(true),
+  sortOrder: integer("sort_order").notNull().default(0),
+  priority: integer("priority").notNull().default(0),
+  startsAt: timestamp("starts_at", { withTimezone: true }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  isActive: boolean("is_active").notNull().default(true),
+  destinationUrl: text("destination_url").notNull().default(""),
+  ctaLabel: text("cta_label").notNull().default(""),
+  // link | apply_coupon
+  ctaAction: text("cta_action").notNull().default("link"),
+  mutedAutoplay: boolean("muted_autoplay").notNull().default(false),
+  showControls: boolean("show_controls").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("coupon_promo_media_coupon_idx").on(table.couponId, table.sortOrder),
+  index("coupon_promo_media_active_idx").on(table.isActive, table.priority),
+]);
+
 /** Customer loyalty points ledger — linked strictly to existing users & orders. */
 export const loyaltyTransactions = pgTable(
   "loyalty_transactions",

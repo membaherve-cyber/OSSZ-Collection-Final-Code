@@ -612,7 +612,8 @@ export default async function OffersRewardsPage() {
             </Link>
           </div>
 
-          <PromoMediaStrip placement="offers_page" className="mt-8" />
+          {/* 11. Dedicated Promotions Page promotional media */}
+          <PromoMediaStrip placement="promotions_page" className="mt-8" />
 
           <CouponsGrid coupons={visibleCoupons} locale={locale} />
         </div>
@@ -813,6 +814,9 @@ export default async function OffersRewardsPage() {
               ) : null}
             </div>
           )}
+
+          {/* 10. Loyalty and Rewards Section promotional media */}
+          <PromoMediaStrip placement="loyalty_rewards" compact className="mt-10" />
 
           {/* Loyalty CTAs */}
           <div className="mt-10 flex flex-col items-center justify-center gap-3 sm:flex-row">

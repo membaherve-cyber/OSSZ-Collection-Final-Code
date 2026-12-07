@@ -9,6 +9,7 @@ import { ProductGrid } from "@/components/product-grid";
 import { getLocale } from "@/lib/locale-server";
 import { t, pick } from "@/lib/i18n-pages";
 import { SocialVideoEmbed } from "@/components/social-video-embed";
+import { PromoMediaStrip } from "@/components/promo-media-strip";
 
 export const dynamic = "force-dynamic";
 
@@ -39,6 +40,12 @@ export default async function CollectionPage({ params }: { params: Promise<{ slu
         </div>
       </section>
       <div className="wrap py-14">
+        <PromoMediaStrip
+          placement="shop_collections"
+          collectionId={collection.id}
+          compact
+          className="mb-10"
+        />
         {collection.videoUrl ? (
           <div className="mb-12 max-w-3xl">
             <SocialVideoEmbed url={collection.videoUrl} poster={collection.coverImage} title={collection.name} />

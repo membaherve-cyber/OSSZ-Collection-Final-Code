@@ -801,3 +801,39 @@ CREATE TABLE IF NOT EXISTS public.coupon_attempts (
 );
 CREATE INDEX IF NOT EXISTS coupon_attempts_coupon_idx ON public.coupon_attempts USING btree (coupon_id, created_at);
 CREATE INDEX IF NOT EXISTS coupon_attempts_outcome_idx ON public.coupon_attempts USING btree (outcome, created_at);
+
+-- Prompt 2: Promotional Media & Coupon Infographics Management
+CREATE TABLE IF NOT EXISTS public.coupon_promotional_media (
+    id serial PRIMARY KEY,
+    coupon_id integer NOT NULL REFERENCES public.coupons(id) ON DELETE CASCADE,
+    campaign_name text DEFAULT ''::text NOT NULL,
+    media_type text DEFAULT 'image'::text NOT NULL,
+    media_url text NOT NULL,
+    poster_url text DEFAULT ''::text NOT NULL,
+    imagekit_file_id text DEFAULT ''::text NOT NULL,
+    content_hash text DEFAULT ''::text NOT NULL,
+    mime_type text DEFAULT ''::text NOT NULL,
+    file_size integer DEFAULT 0 NOT NULL,
+    width integer,
+    height integer,
+    alt_text text DEFAULT ''::text NOT NULL,
+    heading text DEFAULT ''::text NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    display_locations jsonb DEFAULT '["do_not_display"]'::jsonb NOT NULL,
+    show_desktop boolean DEFAULT true NOT NULL,
+    show_mobile boolean DEFAULT true NOT NULL,
+    sort_order integer DEFAULT 0 NOT NULL,
+    priority integer DEFAULT 0 NOT NULL,
+    starts_at timestamp with time zone,
+    expires_at timestamp with time zone,
+    is_active boolean DEFAULT true NOT NULL,
+    destination_url text DEFAULT ''::text NOT NULL,
+    cta_label text DEFAULT ''::text NOT NULL,
+    cta_action text DEFAULT 'link'::text NOT NULL,
+    muted_autoplay boolean DEFAULT false NOT NULL,
+    show_controls boolean DEFAULT true NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+CREATE INDEX IF NOT EXISTS coupon_promo_media_coupon_idx ON public.coupon_promotional_media USING btree (coupon_id, sort_order);
+CREATE INDEX IF NOT EXISTS coupon_promo_media_active_idx ON public.coupon_promotional_media USING btree (is_active, priority);

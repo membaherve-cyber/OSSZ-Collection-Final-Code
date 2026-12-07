@@ -21,13 +21,28 @@ export type UploadedMediaPayload = {
   name: string;
   folder: string;
   mediaType: "image" | "video";
+  mimeType?: string;
   posterUrl: string | null;
+  width?: number | null;
+  height?: number | null;
   size: number;
-  storage: "imagekit";
+  contentHash?: string;
+  deduplicated?: boolean;
+  verified?: boolean;
+  tempDeleted?: boolean;
+  storage: "imagekit" | "local";
+};
+
+export type UploadMediaError = Error & {
+  retryId?: string;
+  tempRetained?: boolean;
 };
 
 export const IMAGE_ACCEPT = "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp";
+export const PROMO_IMAGE_ACCEPT =
+  "image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif";
 export const VIDEO_ACCEPT = "video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov";
+export const PROMO_VIDEO_ACCEPT = "video/mp4,video/webm,.mp4,.webm";
 
 export const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 export const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
@@ -109,7 +124,11 @@ export function uploadMediaToImageKit(params: {
           : xhr.status === 401 || xhr.status === 403
             ? "Your session expired. Please sign in again."
             : `Upload failed (HTTP ${xhr.status}). Please try again.`);
-      reject(new Error(serverMsg));
+      const err = new Error(serverMsg) as UploadMediaError;
+      const meta = data as unknown as { retryId?: string; tempRetained?: boolean } | null;
+      if (typeof meta?.retryId === "string" && meta.retryId) err.retryId = meta.retryId;
+      if (meta?.tempRetained) err.tempRetained = true;
+      reject(err);
     };
 
     xhr.onerror = () => {
@@ -132,6 +151,49 @@ export function uploadMediaToImageKit(params: {
     onProgress?.(5);
     xhr.send(formData);
   });
+}
+
+/**
+ * Retries uploading a previously staged temporary promotional media file to ImageKit
+ * after a transient upload/verification error (temp file was kept intact server-side).
+ */
+export async function retryPromoMediaUpload(retryId: string): Promise<UploadedMediaPayload> {
+  const token = getFallbackSession();
+  const basePath = "/api/admin/upload-media";
+  const url = token ? appendSessionParam(basePath, token) : basePath;
+  const headers: Record<string, string> = {};
+  if (token) headers[SESSION_HEADER_NAME] = token;
+
+  const formData = new FormData();
+  formData.append("folder", "promotions");
+  formData.append("retryId", retryId);
+
+  const res = await fetch(url, {
+    method: "POST",
+    credentials: "include",
+    headers,
+    body: formData,
+  });
+
+  const data = (await res.json().catch(() => null)) as
+    | (UploadedMediaPayload & { error?: string })
+    | { ok?: false; error?: string; retryId?: string; tempRetained?: boolean }
+    | null;
+
+  if (res.ok && data?.ok && "url" in data && data.url) {
+    return data as UploadedMediaPayload;
+  }
+
+  const err = new Error(
+    (data && "error" in data && data.error) || `Retry failed (HTTP ${res.status}).`,
+  ) as UploadMediaError;
+  if (data && "retryId" in data && typeof data.retryId === "string") {
+    err.retryId = data.retryId;
+  }
+  if (data && "tempRetained" in data && data.tempRetained) {
+    err.tempRetained = true;
+  }
+  throw err;
 }
 
 /**
