@@ -2,19 +2,27 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { cookies } from "next/headers";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
+  cartItems,
+  carts,
   orderItems,
   orders,
   productVariants,
   products,
-  carts,
-  cartItems,
-  coupons,
   users,
 } from "@/db/schema";
-import { eq, sql } from "drizzle-orm";
-import { computeDiscount, getCart, getCoupon, listDeliveryZones } from "@/lib/store";
+import { getCart, getSettings, listDeliveryZones } from "@/lib/store";
+import { awardLoyaltyPointsForOrder } from "@/lib/offers";
+import {
+  CouponRedemptionConflictError,
+  evaluateCartDiscounts,
+  logCouponAttempt,
+  reserveCouponRedemptionsTx,
+} from "@/lib/discounts";
+import { parseCodeList } from "@/lib/discount-types";
 import {
   cookieFlags,
   createSession,
@@ -25,7 +33,6 @@ import {
 } from "@/lib/auth";
 import { makeOrderNumber } from "@/lib/utils";
 import { notifyOrderPlaced } from "@/lib/notify";
-import { cookies } from "next/headers";
 
 export type ActionState = { ok: boolean; message: string; redirectTo?: string };
 
@@ -38,6 +45,7 @@ const ALLOWED_PAYMENT_METHODS = new Set([
   "orange_money",
   "mtn_momo",
   "card",
+  "cash_on_delivery",
   "cod",
   "bank_transfer",
 ]);
@@ -58,19 +66,25 @@ export interface PendingOrderData {
   /** Pre-hashed password — plaintext passwords are never persisted in cookies. */
   passwordHash: string;
   couponCode: string;
+  couponCodes?: string[];
   issuedAt: number;
 }
 
 /**
- * Step 1: Save checkout metadata as an HMAC-signed pending order cookie.
- * Does NOT create the order yet — that happens after proof of payment is uploaded.
- * Totals are always recomputed server-side from the live cart in Step 2.
+ * Step 1: Validate customer details & promotions strictly on the server, then
+ * save checkout metadata as an HMAC-signed pending order cookie.
+ * Never trusts client-submitted discount or total values.
  */
 export async function createPendingOrderAction(
   _prev: ActionState,
   formData: FormData,
 ): Promise<ActionState> {
-  const cart = await getCart();
+  const [user, cart, zones, settings] = await Promise.all([
+    getCurrentUser(),
+    getCart(),
+    listDeliveryZones(),
+    getSettings(),
+  ]);
   if (!cart.id || cart.lines.length === 0) {
     return { ok: false, message: "Your cart is empty." };
   }
@@ -102,25 +116,48 @@ export async function createPendingOrderAction(
     };
   }
 
-  const zones = await listDeliveryZones();
   const zone = zones.find((z) => z.id === zoneId) ?? zones.find((z) => z.method === deliveryMethod);
-  let deliveryFee = deliveryMethod === "pickup" ? 0 : (zone?.fee ?? 6500);
+  const baseDeliveryFee = deliveryMethod === "pickup" ? 0 : (zone?.fee ?? 6500);
 
-  const subtotal = cart.subtotal;
-  let discount = cart.couponCode ? await computeDiscount(cart.couponCode, subtotal) : 0;
-  if (cart.couponCode) {
-    const coupon = await getCoupon(cart.couponCode);
-    const couponUsable =
-      coupon &&
-      coupon.isActive &&
-      (!coupon.expiresAt || new Date(coupon.expiresAt) >= new Date()) &&
-      (coupon.usageLimit === 0 || coupon.timesUsed < coupon.usageLimit);
-    if (couponUsable && coupon.type === "free_delivery") {
-      deliveryFee = 0;
-    }
+  const pricing = await evaluateCartDiscounts({
+    lines: cart.lines,
+    couponCodes: cart.couponCodes,
+    customer: {
+      userId: user?.id ?? null,
+      email: email || user?.email || null,
+      phone: phone || user?.phone || null,
+      isCreatingAccount: createAccount,
+    },
+    deliveryMethod,
+    baseDeliveryFee,
+    freeDeliveryThreshold: Number(settings.free_delivery_threshold) || 0,
+    mode: "checkout_strict",
+  });
+
+  const blockingRejection = pricing.rejectedCodes.find(
+    (r) =>
+      !(
+        deliveryMethod === "pickup" &&
+        r.reason.toLowerCase().includes("free shipping applies only")
+      ),
+  );
+  if (blockingRejection) {
+    await logCouponAttempt({
+      couponId: blockingRejection.couponId ?? null,
+      attemptedCode: blockingRejection.code,
+      outcome: blockingRejection.identityConflict ? "conflict" : "failed",
+      reasonCode: blockingRejection.reasonCode,
+      reasonMessage: blockingRejection.reason,
+      userId: user?.id ?? null,
+      customerEmail: email || user?.email,
+      customerPhone: phone || user?.phone,
+      cartSubtotal: cart.subtotal,
+    });
+    return {
+      ok: false,
+      message: `Coupon ${blockingRejection.code} cannot be applied: ${blockingRejection.reason} Remove the code in Order review to continue.`,
+    };
   }
-  if (discount > subtotal) discount = subtotal;
-  const total = Math.max(0, subtotal - discount + deliveryFee);
 
   const orderNumber = makeOrderNumber();
 
@@ -138,7 +175,8 @@ export async function createPendingOrderAction(
     notes: String(formData.get("notes") ?? "").trim().slice(0, 500),
     createAccount,
     passwordHash: createAccount && password.length >= 6 ? hashPassword(password) : "",
-    couponCode: cart.couponCode ?? "",
+    couponCode: cart.couponCodes[0] ?? "",
+    couponCodes: cart.couponCodes,
     issuedAt: Date.now(),
   };
 
@@ -149,29 +187,26 @@ export async function createPendingOrderAction(
     sameSite: flags.sameSite,
     secure: flags.secure,
     ...(flags.partitioned ? { partitioned: true } : {}),
-    maxAge: 60 * 30, // 30 minutes
+    maxAge: 60 * 30,
     path: "/",
   });
 
   redirect(
-    `/checkout/payment-proof?method=${encodeURIComponent(paymentMethod)}&total=${total}&order=${encodeURIComponent(orderNumber)}`,
+    `/checkout/payment-proof?method=${encodeURIComponent(paymentMethod)}&order=${encodeURIComponent(orderNumber)}`,
   );
 }
 
 /**
- * Step 2: Finalize the order after the user has uploaded proof of payment.
- * Verifies the HMAC-signed pending cookie, recomputes pricing server-side from
- * the live cart/zones/coupons, persists the order, and clears the cart.
+ * Step 2: Finalize the order after the user uploads proof of payment.
+ * Verifies HMAC-signed pending cookie, guards idempotency against duplicate
+ * checkout submissions, atomically re-evaluates promotions inside a DB
+ * transaction, persists order & coupon redemptions (preventing duplicate use),
+ * decrements stock, clears cart, and awards configured loyalty points.
  */
 export async function finalizeOrderAction(
   _prev: ActionState,
   formData: FormData,
 ): Promise<ActionState> {
-  const proofUrl = String(formData.get("proofUrl") ?? "").trim();
-  if (!proofUrl || !PROOF_URL_RE.test(proofUrl)) {
-    return { ok: false, message: "Please upload a valid proof of payment image before confirming." };
-  }
-
   const cookieStore = await cookies();
   const raw = cookieStore.get(PENDING_ORDER_COOKIE)?.value;
   if (!raw) {
@@ -189,8 +224,43 @@ export async function finalizeOrderAction(
     };
   }
 
-  const user = await getCurrentUser();
-  const cart = await getCart();
+  const isCod = pending.paymentMethod === "cash_on_delivery" || pending.paymentMethod === "cod";
+  const proofUrl = String(formData.get("proofUrl") ?? "").trim();
+  if (!isCod && (!proofUrl || !PROOF_URL_RE.test(proofUrl))) {
+    return { ok: false, message: "Please upload a valid proof of payment image before confirming." };
+  }
+  if (proofUrl && !PROOF_URL_RE.test(proofUrl)) {
+    return { ok: false, message: "Invalid payment proof file reference." };
+  }
+
+  // Idempotency guard: prevent duplicate orders / double discount redemptions across requests
+  const existingOrder = (
+    await db
+      .select({ id: orders.id, orderNumber: orders.orderNumber })
+      .from(orders)
+      .where(eq(orders.orderNumber, pending.orderNumber))
+      .limit(1)
+  )[0];
+  if (existingOrder) {
+    const flags = await cookieFlags();
+    cookieStore.set(PENDING_ORDER_COOKIE, "", {
+      httpOnly: true,
+      path: "/",
+      maxAge: 0,
+      sameSite: flags.sameSite,
+      secure: flags.secure,
+      ...(flags.partitioned ? { partitioned: true } : {}),
+    });
+    redirect(`/order/${existingOrder.orderNumber}?email=${encodeURIComponent(pending.email)}`);
+  }
+
+  const [user, cart, zones, settings] = await Promise.all([
+    getCurrentUser(),
+    getCart(),
+    listDeliveryZones(),
+    getSettings(),
+  ]);
+
   if (!cart.id || cart.lines.length === 0) {
     const flags = await cookieFlags();
     cookieStore.set(PENDING_ORDER_COOKIE, "", {
@@ -204,39 +274,17 @@ export async function finalizeOrderAction(
     return { ok: false, message: "Your cart is empty." };
   }
 
-  const zones = await listDeliveryZones();
   const zone =
     zones.find((z) => z.id === pending.zoneId) ??
     zones.find((z) => z.method === pending.deliveryMethod);
-
-  // Always recompute pricing server-side from the live cart & rules.
-  const subtotal = cart.subtotal;
-  const activeCouponCode = (cart.couponCode || pending.couponCode || "").trim().toUpperCase();
-  let deliveryFee = pending.deliveryMethod === "pickup" ? 0 : (zone?.fee ?? 6500);
-  let discount = 0;
-  let appliedCouponId: number | null = null;
-  let appliedCouponCode = "";
-
-  if (activeCouponCode) {
-    const coupon = await getCoupon(activeCouponCode);
-    const usable =
-      coupon &&
-      coupon.isActive &&
-      (!coupon.expiresAt || new Date(coupon.expiresAt) >= new Date()) &&
-      (coupon.usageLimit === 0 || coupon.timesUsed < coupon.usageLimit);
-    if (usable) {
-      discount = await computeDiscount(activeCouponCode, subtotal);
-      if (coupon.type === "free_delivery") {
-        deliveryFee = 0;
-      }
-      appliedCouponId = coupon.id;
-      appliedCouponCode = coupon.code;
-    }
-  }
-  if (discount > subtotal) discount = subtotal;
-  const total = Math.max(0, subtotal - discount + deliveryFee);
+  const baseDeliveryFee = pending.deliveryMethod === "pickup" ? 0 : (zone?.fee ?? 6500);
+  const couponCodes =
+    cart.couponCodes.length > 0
+      ? cart.couponCodes
+      : parseCodeList(pending.couponCode, pending.couponCodes);
 
   let userId = user?.id ?? null;
+  let createdNewUserId: number | null = null;
   if (!user && pending.createAccount && pending.email && pending.passwordHash) {
     const exists = (await db.select().from(users).where(eq(users.email, pending.email)).limit(1))[0];
     if (!exists) {
@@ -251,7 +299,7 @@ export async function finalizeOrderAction(
         })
         .returning();
       userId = created[0].id;
-      await createSession(created[0].id);
+      createdNewUserId = created[0].id;
     }
   }
 
@@ -265,63 +313,150 @@ export async function finalizeOrderAction(
     zone: zone?.name ?? "In-store pickup",
   };
 
-  const inserted = await db
-    .insert(orders)
-    .values({
-      orderNumber: pending.orderNumber,
-      userId,
-      guestEmail: pending.email,
-      guestPhone: pending.phone,
-      customerName: pending.customerName,
-      status: "placed",
-      subtotal,
-      discount,
-      deliveryFee,
-      total,
-      couponCode: appliedCouponCode,
-      paymentMethod: pending.paymentMethod,
-      paymentStatus: "pending", // awaiting manual verification
-      deliveryMethod: pending.deliveryMethod,
-      deliveryZone: zone?.name ?? "In-store pickup",
-      shippingSnapshot: shipping,
-      paymentProofUrl: proofUrl,
-    })
-    .returning();
+  const cartId = cart.id;
+  let createdOrderId: number;
 
-  const order = inserted[0];
+  try {
+    createdOrderId = await db.transaction(async (tx) => {
+      const dup = (
+        await tx
+          .select({ id: orders.id })
+          .from(orders)
+          .where(eq(orders.orderNumber, pending.orderNumber))
+          .limit(1)
+      )[0];
+      if (dup) return dup.id;
 
-  for (const line of cart.lines) {
-    await db.insert(orderItems).values({
-      orderId: order.id,
-      variantId: line.variantId,
-      productName: line.name,
-      productSlug: line.slug,
-      variantLabel: `${line.size} · ${line.colour}`,
-      imageUrl: line.image,
-      quantity: line.quantity,
-      unitPrice: line.unitPrice,
+      // Authoritative 5-step server-side calculation inside transaction
+      const pricing = await evaluateCartDiscounts({
+        lines: cart.lines,
+        couponCodes,
+        customer: {
+          userId,
+          email: pending.email || user?.email || null,
+          phone: pending.phone || user?.phone || null,
+          isCreatingAccount: pending.createAccount,
+        },
+        deliveryMethod: pending.deliveryMethod,
+        baseDeliveryFee,
+        freeDeliveryThreshold: Number(settings.free_delivery_threshold) || 0,
+        mode: "checkout_strict",
+        executor: tx,
+      });
+
+      // Strict final server-side revalidation before reserving & creating order (§5)
+      const finalRejection = pricing.rejectedCodes.find(
+        (r) =>
+          !(
+            pending.deliveryMethod === "pickup" &&
+            r.reason.toLowerCase().includes("free shipping applies only")
+          ),
+      );
+      if (finalRejection) {
+        throw new CouponRedemptionConflictError(
+          `Coupon ${finalRejection.code} is no longer eligible: ${finalRejection.reason} Please return to checkout to review your updated total.`,
+          finalRejection.reasonCode,
+        );
+      }
+
+      const appliedCouponLabel = pricing.appliedPromotions
+        .map((p) => (p.isAutomatic ? p.name : p.code))
+        .join(", ");
+      const primaryPromo =
+        pricing.appliedPromotions.find((p) => !p.isAutomatic) ?? pricing.appliedPromotions[0];
+      const hasAnyPromo = pricing.appliedPromotions.some(
+        (p) => p.discountAmount > 0 || p.shippingDiscount > 0,
+      );
+
+      // Manually verified payments reserve allocations; finalized as 'redeemed' once staff confirms payment (§6)
+      const inserted = await tx
+        .insert(orders)
+        .values({
+          orderNumber: pending.orderNumber,
+          userId,
+          guestEmail: pending.email,
+          guestPhone: pending.phone,
+          customerName: pending.customerName,
+          status: "placed",
+          subtotal: pricing.subtotal,
+          discount: pricing.productDiscount,
+          discountedSubtotal: pricing.discountedSubtotal,
+          shippingDiscount: pricing.shippingDiscount,
+          deliveryFee: pricing.deliveryFee,
+          total: pricing.total,
+          couponId: primaryPromo?.couponId ?? null,
+          couponCode: appliedCouponLabel,
+          couponType: primaryPromo?.type ?? "",
+          redemptionStatus: hasAnyPromo ? "reserved" : "none",
+          appliedPromotions: pricing.appliedPromotions,
+          paymentMethod: pending.paymentMethod,
+          paymentStatus: "pending",
+          deliveryMethod: pending.deliveryMethod,
+          deliveryZone: zone?.name ?? "In-store pickup",
+          shippingSnapshot: shipping,
+          paymentProofUrl: proofUrl || null,
+        })
+        .returning();
+
+      const order = inserted[0];
+
+      for (const line of cart.lines) {
+        await tx.insert(orderItems).values({
+          orderId: order.id,
+          variantId: line.variantId,
+          productName: line.name,
+          productSlug: line.slug,
+          variantLabel: `${line.size} · ${line.colour}`,
+          imageUrl: line.image,
+          quantity: line.quantity,
+          unitPrice: line.unitPrice,
+        });
+        await tx
+          .update(productVariants)
+          .set({ stockQty: sql`greatest(${productVariants.stockQty} - ${line.quantity}, 0)` })
+          .where(eq(productVariants.id, line.variantId));
+        await tx
+          .update(products)
+          .set({ popularity: sql`${products.popularity} + ${line.quantity}` })
+          .where(eq(products.id, line.productId));
+      }
+
+      if (hasAnyPromo) {
+        await reserveCouponRedemptionsTx(tx, {
+          orderId: order.id,
+          orderNumber: pending.orderNumber,
+          userId,
+          email: pending.email || user?.email || "",
+          phone: pending.phone || user?.phone || "",
+          subtotal: pricing.subtotal,
+          total: pricing.total,
+          appliedPromotions: pricing.appliedPromotions,
+          initialStatus: "reserved",
+          identityConflict: pricing.identityConflict,
+        });
+      }
+
+      await tx.delete(cartItems).where(eq(cartItems.cartId, cartId));
+      await tx
+        .update(carts)
+        .set({ couponCode: null, couponCodes: [], couponNotice: "" })
+        .where(eq(carts.id, cartId));
+
+      return order.id;
     });
-    await db
-      .update(productVariants)
-      .set({ stockQty: sql`greatest(${productVariants.stockQty} - ${line.quantity}, 0)` })
-      .where(eq(productVariants.id, line.variantId));
-    await db
-      .update(products)
-      .set({ popularity: sql`${products.popularity} + ${line.quantity}` })
-      .where(eq(products.id, line.productId));
+  } catch (err) {
+    if (err instanceof CouponRedemptionConflictError) {
+      return { ok: false, message: err.message };
+    }
+    throw err;
   }
 
-  if (appliedCouponId !== null) {
-    await db
-      .update(coupons)
-      .set({ timesUsed: sql`${coupons.timesUsed} + 1` })
-      .where(eq(coupons.id, appliedCouponId));
+  if (createdNewUserId !== null) {
+    await createSession(createdNewUserId);
   }
 
-  await db.delete(cartItems).where(eq(cartItems.cartId, cart.id));
-  await db.update(carts).set({ couponCode: null }).where(eq(carts.id, cart.id));
-
-  await notifyOrderPlaced(order.id);
+  await awardLoyaltyPointsForOrder(createdOrderId, "placed", settings).catch(() => {});
+  await notifyOrderPlaced(createdOrderId);
 
   const flags = await cookieFlags();
   cookieStore.set(PENDING_ORDER_COOKIE, "", {
@@ -335,5 +470,9 @@ export async function finalizeOrderAction(
 
   revalidatePath("/cart");
   revalidatePath("/checkout");
+  revalidatePath("/admin/coupons");
+  revalidatePath("/admin/orders");
+  revalidatePath("/offers-rewards");
+  revalidatePath("/account/rewards");
   redirect(`/order/${pending.orderNumber}?email=${encodeURIComponent(pending.email)}`);
 }

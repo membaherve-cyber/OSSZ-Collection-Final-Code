@@ -3,12 +3,34 @@ import {
   index,
   integer,
   jsonb,
+  numeric,
   pgTable,
   serial,
   text,
   timestamp,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+
+export type DiscountTier = {
+  minQty: number;
+  minSubtotal: number;
+  mode: "percentage" | "fixed";
+  value: number;
+};
+
+export type AppliedPromotionSnapshot = {
+  couponId: number;
+  code: string;
+  name: string;
+  type: string;
+  discountMode: string;
+  isAutomatic: boolean;
+  isStackable: boolean;
+  eligibleSubtotal: number;
+  discountAmount: number;
+  shippingDiscount: number;
+  label: string;
+};
 
 /* ------------------------------------------------------------------ */
 /* People & access                                                     */
@@ -86,6 +108,10 @@ export const products = pgTable("products", {
   categoryId: integer("category_id").references(() => categories.id, { onDelete: "set null" }),
   collectionId: integer("collection_id").references(() => collections.id, { onDelete: "set null" }),
   basePrice: integer("base_price").notNull().default(0), // XAF, no decimals
+  promoPrice: integer("promo_price"), // nullable promotional price in XAF (active when > 0 and < basePrice within window)
+  promoBadge: text("promo_badge").notNull().default(""), // HOT DEAL | LIMITED OFFER | BEST PRICE | FLASH SALE | NEW PROMOTION
+  promoStartsAt: timestamp("promo_starts_at", { withTimezone: true }),
+  promoEndsAt: timestamp("promo_ends_at", { withTimezone: true }),
   isPublished: boolean("is_published").notNull().default(true),
   isFeatured: boolean("is_featured").notNull().default(false),
   popularity: integer("popularity").notNull().default(0),
@@ -159,6 +185,9 @@ export const carts = pgTable("carts", {
   userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }),
   sessionId: text("session_id"),
   couponCode: text("coupon_code"),
+  couponCodes: jsonb("coupon_codes").$type<string[]>().notNull().default([]),
+  /** Stores clear customer-facing message when automatic cart revalidation removes an ineligible coupon. */
+  couponNotice: text("coupon_notice").notNull().default(""),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   index("carts_user_idx").on(table.userId),
@@ -190,9 +219,16 @@ export const orders = pgTable("orders", {
   status: text("status").notNull().default("placed"),
   subtotal: integer("subtotal").notNull().default(0),
   discount: integer("discount").notNull().default(0),
+  discountedSubtotal: integer("discounted_subtotal").notNull().default(0),
+  shippingDiscount: integer("shipping_discount").notNull().default(0),
   deliveryFee: integer("delivery_fee").notNull().default(0),
   total: integer("total").notNull().default(0),
+  couponId: integer("coupon_id").references(() => coupons.id, { onDelete: "set null" }),
   couponCode: text("coupon_code").notNull().default(""),
+  couponType: text("coupon_type").notNull().default(""),
+  // none | reserved | redeemed | released
+  redemptionStatus: text("redemption_status").notNull().default("none"),
+  appliedPromotions: jsonb("applied_promotions").$type<AppliedPromotionSnapshot[]>().notNull().default([]),
   // mobile_money_orange | mobile_money_mtn | card | cash_on_delivery
   paymentMethod: text("payment_method").notNull().default("mobile_money_mtn"),
   paymentStatus: text("payment_status").notNull().default("pending"),
@@ -265,15 +301,144 @@ export const wishlists = pgTable(
 
 export const coupons = pgTable("coupons", {
   id: serial("id").primaryKey(),
+  name: text("name").notNull().default(""),
   code: text("code").notNull().unique(),
-  // percentage | fixed | free_delivery
+  title: text("title").notNull().default(""),
+  description: text("description").notNull().default(""),
+  // percentage | fixed | first_order | free_delivery | automatic
   type: text("type").notNull().default("percentage"),
+  // percentage | fixed | free_shipping | tiered
+  discountMode: text("discount_mode").notNull().default("percentage"),
   value: integer("value").notNull().default(0),
+  // Exact decimal value (e.g. 12.50% or 5000.00 XAF) for round-half-up arithmetic
+  discountValue: numeric("discount_value", { precision: 12, scale: 2 }),
+  currency: text("currency").notNull().default("XAF"),
+  isAutomatic: boolean("is_automatic").notNull().default(false),
+  // draft | active | disabled (scheduled & expired computed dynamically from timestamps)
+  status: text("status").notNull().default("active"),
+  startsAt: timestamp("starts_at", { withTimezone: true }),
   expiresAt: timestamp("expires_at", { withTimezone: true }),
+  minSubtotal: integer("min_subtotal").notNull().default(0),
+  minQuantity: integer("min_quantity").notNull().default(0),
+  maxDiscount: integer("max_discount"),
   usageLimit: integer("usage_limit").notNull().default(0),
+  perCustomerLimit: integer("per_customer_limit").notNull().default(0),
   timesUsed: integer("times_used").notNull().default(0),
+  isStackable: boolean("is_stackable").notNull().default(false),
+  priority: integer("priority").notNull().default(0),
+  // all | products | categories | collections | variants
+  appliesTo: text("applies_to").notNull().default("all"),
+  eligibleProductIds: jsonb("eligible_product_ids").$type<number[]>().notNull().default([]),
+  eligibleCategoryIds: jsonb("eligible_category_ids").$type<number[]>().notNull().default([]),
+  eligibleCollectionIds: jsonb("eligible_collection_ids").$type<number[]>().notNull().default([]),
+  eligibleVariantIds: jsonb("eligible_variant_ids").$type<number[]>().notNull().default([]),
+  excludedProductIds: jsonb("excluded_product_ids").$type<number[]>().notNull().default([]),
+  excludedCategoryIds: jsonb("excluded_category_ids").$type<number[]>().notNull().default([]),
+  excludedCollectionIds: jsonb("excluded_collection_ids").$type<number[]>().notNull().default([]),
+  // Empty [] means all delivery methods; otherwise subset of douala_local | national | pickup
+  eligibleDeliveryMethods: jsonb("eligible_delivery_methods").$type<string[]>().notNull().default([]),
+  // all | first_order | registered | returning | specific
+  customerEligibility: text("customer_eligibility").notNull().default("all"),
+  eligibleCustomerIds: jsonb("eligible_customer_ids").$type<number[]>().notNull().default([]),
+  // Buy-more-save-more tier definitions for automatic promotions
+  tiers: jsonb("tiers").$type<DiscountTier[]>().notNull().default([]),
+  // Optional campaign grouping & ImageKit promotional media placement
+  campaignName: text("campaign_name").notNull().default(""),
+  bannerImageUrl: text("banner_image_url").notNull().default(""),
+  // Subset of: homepage | offers_page | cart | checkout
+  bannerPlacements: jsonb("banner_placements").$type<string[]>().notNull().default([]),
+  // Storefront /offers-rewards compatibility & visibility controls
+  categorySlug: text("category_slug").notNull().default(""),
+  isPublic: boolean("is_public").notNull().default(true),
+  customerEmail: text("customer_email").notNull().default(""),
+  firstOrderOnly: boolean("first_order_only").notNull().default(false),
   isActive: boolean("is_active").notNull().default(true),
-});
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("coupons_status_idx").on(table.status, table.isActive),
+  index("coupons_automatic_idx").on(table.isAutomatic, table.isActive),
+]);
+
+/** Immutable per-order coupon redemption lifecycle log (reserved -> redeemed | released). */
+export const couponRedemptions = pgTable("coupon_redemptions", {
+  id: serial("id").primaryKey(),
+  couponId: integer("coupon_id")
+    .notNull()
+    .references(() => coupons.id, { onDelete: "cascade" }),
+  orderId: integer("order_id")
+    .notNull()
+    .references(() => orders.id, { onDelete: "cascade" }),
+  orderNumber: text("order_number").notNull().default(""),
+  couponCode: text("coupon_code").notNull().default(""),
+  couponName: text("coupon_name").notNull().default(""),
+  couponType: text("coupon_type").notNull().default(""),
+  campaignName: text("campaign_name").notNull().default(""),
+  userId: integer("user_id").references(() => users.id, { onDelete: "set null" }),
+  customerEmail: text("customer_email").notNull().default(""),
+  customerPhone: text("customer_phone").notNull().default(""),
+  discountAmount: integer("discount_amount").notNull().default(0),
+  shippingDiscount: integer("shipping_discount").notNull().default(0),
+  orderSubtotal: integer("order_subtotal").notNull().default(0),
+  orderTotal: integer("order_total").notNull().default(0),
+  isAutomatic: boolean("is_automatic").notNull().default(false),
+  // reserved | redeemed | released
+  status: text("status").notNull().default("reserved"),
+  reservedAt: timestamp("reserved_at", { withTimezone: true }).notNull().defaultNow(),
+  redeemedAt: timestamp("redeemed_at", { withTimezone: true }),
+  releasedAt: timestamp("released_at", { withTimezone: true }),
+  releaseReason: text("release_reason").notNull().default(""),
+  identityConflict: boolean("identity_conflict").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("coupon_redemptions_coupon_order_idx").on(table.couponId, table.orderId),
+  index("coupon_redemptions_coupon_idx").on(table.couponId),
+  index("coupon_redemptions_status_idx").on(table.couponId, table.status),
+  index("coupon_redemptions_user_idx").on(table.userId),
+  index("coupon_redemptions_email_idx").on(table.customerEmail),
+  index("coupon_redemptions_phone_idx").on(table.customerPhone),
+]);
+
+/** Tracks cart/checkout coupon validation attempts (applied | failed | conflict) for analytics. */
+export const couponAttempts = pgTable("coupon_attempts", {
+  id: serial("id").primaryKey(),
+  couponId: integer("coupon_id").references(() => coupons.id, { onDelete: "set null" }),
+  attemptedCode: text("attempted_code").notNull().default(""),
+  // applied | failed | conflict
+  outcome: text("outcome").notNull().default("failed"),
+  reasonCode: text("reason_code").notNull().default(""),
+  reasonMessage: text("reason_message").notNull().default(""),
+  userId: integer("user_id").references(() => users.id, { onDelete: "set null" }),
+  sessionId: text("session_id").notNull().default(""),
+  customerEmail: text("customer_email").notNull().default(""),
+  customerPhone: text("customer_phone").notNull().default(""),
+  cartSubtotal: integer("cart_subtotal").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("coupon_attempts_coupon_idx").on(table.couponId, table.createdAt),
+  index("coupon_attempts_outcome_idx").on(table.outcome, table.createdAt),
+]);
+
+/** Customer loyalty points ledger — linked strictly to existing users & orders. */
+export const loyaltyTransactions = pgTable(
+  "loyalty_transactions",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    orderId: integer("order_id").references(() => orders.id, { onDelete: "set null" }),
+    points: integer("points").notNull(),
+    // earn | redeem | bonus | adjustment
+    type: text("type").notNull().default("earn"),
+    description: text("description").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("loyalty_tx_user_idx").on(table.userId, table.createdAt),
+    uniqueIndex("loyalty_tx_order_type_idx").on(table.orderId, table.type),
+  ],
+);
 
 /* ------------------------------------------------------------------ */
 /* Content                                                             */
@@ -315,6 +480,8 @@ export const homeBlocks = pgTable("home_blocks", {
   bodyFr: text("body_fr").notNull().default(""),
   ctaLabelFr: text("cta_label_fr").notNull().default(""),
   ctaHref: text("cta_href").notNull().default("/shop"),
+  startsAt: timestamp("starts_at", { withTimezone: true }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
   sortOrder: integer("sort_order").notNull().default(0),
   isPublished: boolean("is_published").notNull().default(true),
 });

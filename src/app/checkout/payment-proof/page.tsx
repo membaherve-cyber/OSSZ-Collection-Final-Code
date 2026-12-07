@@ -1,7 +1,14 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import Link from "next/link";
+import { verifyJsonPayload, getCurrentUser } from "@/lib/auth";
+import { getCart, getSettings, listDeliveryZones } from "@/lib/store";
+import { evaluateCartDiscounts } from "@/lib/discounts";
+import { parseCodeList } from "@/lib/discount-types";
+import type { PendingOrderData } from "@/lib/payment-actions";
 import { PaymentProofForm } from "@/components/payment-proof-form";
+import { formatXAF } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Payment Proof — OSSZ Collections" };
@@ -14,7 +21,7 @@ const PAYMENT_INFO: Record<string, { title: string; instructions: string[]; icon
     instructions: [
       "Dial *126# on your MTN line",
       "Select 'Pay Bill' or 'Send Money'",
-      "Enter the amount shown above",
+      "Enter the exact amount shown above",
       "Use your order number as reference",
       "You will receive a confirmation SMS",
       "Take a screenshot of the confirmation and upload below",
@@ -26,7 +33,7 @@ const PAYMENT_INFO: Record<string, { title: string; instructions: string[]; icon
     instructions: [
       "Dial #150*1# on your Orange line",
       "Select 'Pay' or 'Transfer'",
-      "Enter the amount shown above",
+      "Enter the exact amount shown above",
       "Use your order number as reference",
       "You will receive a confirmation SMS",
       "Take a screenshot of the confirmation and upload below",
@@ -54,29 +61,61 @@ const PAYMENT_INFO: Record<string, { title: string; instructions: string[]; icon
   },
 };
 
-type Props = {
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
-};
+function isSessionExpired(issuedAt: number): boolean {
+  return new Date().getTime() - issuedAt > 1000 * 60 * 35;
+}
 
-export default async function PaymentProofPage({ searchParams }: Props) {
-  const params = await searchParams;
-  const method = typeof params.method === "string" ? params.method : "mobile_money_mtn";
-  const total = typeof params.total === "string" ? Number(params.total) : 0;
-  const orderNumber = typeof params.order === "string" ? params.order : "";
-
+export default async function PaymentProofPage() {
   const cookieStore = await cookies();
   const raw = cookieStore.get(PENDING_ORDER_COOKIE)?.value;
   if (!raw) {
     redirect("/checkout");
   }
 
-  let pending;
-  try {
-    pending = JSON.parse(raw);
-  } catch {
+  // Verify HMAC-signed pending order cookie (never trust raw query-string totals)
+  const pending = verifyJsonPayload<PendingOrderData>(raw);
+  if (!pending || !pending.orderNumber || isSessionExpired(pending.issuedAt)) {
     redirect("/checkout");
   }
 
+  const [user, cart, zones, settings] = await Promise.all([
+    getCurrentUser(),
+    getCart(),
+    listDeliveryZones(),
+    getSettings(),
+  ]);
+
+  if (!cart.id || cart.lines.length === 0) {
+    redirect("/cart");
+  }
+
+  const zone =
+    zones.find((z) => z.id === pending.zoneId) ??
+    zones.find((z) => z.method === pending.deliveryMethod);
+  const baseDeliveryFee = pending.deliveryMethod === "pickup" ? 0 : (zone?.fee ?? 6500);
+  const couponCodes =
+    cart.couponCodes.length > 0
+      ? cart.couponCodes
+      : parseCodeList(pending.couponCode, pending.couponCodes);
+
+  // Authoritative server-side recalculation so payment prompt always matches the persisted order
+  const pricing = await evaluateCartDiscounts({
+    lines: cart.lines,
+    couponCodes,
+    customer: {
+      userId: user?.id ?? null,
+      email: pending.email || user?.email || null,
+      phone: pending.phone || user?.phone || null,
+      isCreatingAccount: pending.createAccount,
+    },
+    deliveryMethod: pending.deliveryMethod,
+    baseDeliveryFee,
+    freeDeliveryThreshold: Number(settings.free_delivery_threshold) || 0,
+    mode: "checkout_strict",
+  });
+
+  const method = pending.paymentMethod || "mobile_money_mtn";
+  const orderNumber = pending.orderNumber;
   const info = PAYMENT_INFO[method] ?? PAYMENT_INFO.mobile_money_mtn;
 
   return (
@@ -89,16 +128,12 @@ export default async function PaymentProofPage({ searchParams }: Props) {
         </p>
       </header>
 
-      {/* Order Number Banner */}
-      {orderNumber && (
-        <div className="rounded-lg border-2 border-accent bg-accent-soft/30 p-5 mb-8 text-center">
-          <p className="text-sm text-ink-soft mb-1">Your order number</p>
-          <p className="text-2xl font-mono font-bold text-ink tracking-wider">{orderNumber}</p>
-          <p className="text-xs text-muted mt-2">Use this as your payment reference</p>
-        </div>
-      )}
+      <div className="rounded-lg border-2 border-accent bg-accent-soft/30 p-5 mb-8 text-center">
+        <p className="text-sm text-ink-soft mb-1">Your order number</p>
+        <p className="text-2xl font-mono font-bold text-ink tracking-wider">{orderNumber}</p>
+        <p className="text-xs text-muted mt-2">Use this as your payment reference</p>
+      </div>
 
-      {/* Payment Details Card */}
       <div className="rounded-lg border border-line bg-paper p-6 mb-8">
         <div className="flex items-center gap-3 mb-4">
           <span className="text-3xl">{info.icon}</span>
@@ -108,20 +143,45 @@ export default async function PaymentProofPage({ searchParams }: Props) {
           </div>
         </div>
 
-        {/* Amount to pay */}
         <div className="bg-accent-soft/50 rounded-md p-4 mb-5">
           <p className="text-sm text-ink-soft">Amount to pay</p>
-          <p className="text-2xl font-semibold text-ink mt-1">
-            {total > 0 ? `${total.toLocaleString()} FCFA` : "Calculating..."}
+          <p className="text-2xl font-semibold text-ink mt-1">{formatXAF(pricing.total)}</p>
+          <dl className="mt-3 space-y-1 border-t border-line/80 pt-3 text-xs text-ink-soft">
+            <div className="flex justify-between">
+              <dt>Subtotal ({pricing.totalQuantity} items)</dt>
+              <dd>{formatXAF(pricing.subtotal)}</dd>
+            </div>
+            {pricing.appliedPromotions
+              .filter((p) => p.discountAmount > 0)
+              .map((promo) => (
+                <div key={promo.couponId} className="flex justify-between text-emerald-800">
+                  <dt>{promo.label}</dt>
+                  <dd>− {formatXAF(promo.discountAmount)}</dd>
+                </div>
+              ))}
+            <div className="flex justify-between">
+              <dt>Delivery ({zone?.name ?? "In-store pickup"})</dt>
+              <dd>
+                {pricing.shippingDiscount > 0 ? (
+                  <span className="text-emerald-800">
+                    <span className="mr-1.5 line-through text-muted">
+                      {formatXAF(pricing.baseDeliveryFee)}
+                    </span>
+                    Complimentary
+                  </span>
+                ) : pricing.deliveryFee === 0 ? (
+                  "Complimentary"
+                ) : (
+                  formatXAF(pricing.deliveryFee)
+                )}
+              </dd>
+            </div>
+          </dl>
+          <p className="text-xs text-muted mt-2">
+            Reference: <span className="font-mono font-medium text-ink">{orderNumber}</span>
           </p>
-          {orderNumber && (
-            <p className="text-xs text-muted mt-1">
-              Reference: <span className="font-mono font-medium text-ink">{orderNumber}</span>
-            </p>
-          )}
         </div>
 
-        {/* Instructions */}
         <ol className="space-y-3">
           {info.instructions.map((step, i) => (
             <li key={i} className="flex items-start gap-3 text-sm">
@@ -134,18 +194,18 @@ export default async function PaymentProofPage({ searchParams }: Props) {
         </ol>
       </div>
 
-      {/* Upload Form */}
       <PaymentProofForm
         paymentMethod={method}
-        total={total}
+        total={pricing.total}
         customerName={pending.customerName}
         orderNumber={orderNumber}
-        canSkip={method === "cash_on_delivery"}
+        canSkip={method === "cash_on_delivery" || method === "cod"}
       />
 
-      {/* Back link */}
       <p className="mt-6 text-center text-sm text-muted">
-        <a href="/checkout" className="text-accent link-underline">← Back to checkout</a>
+        <Link href="/checkout" className="text-accent link-underline">
+          ← Back to checkout
+        </Link>
       </p>
     </div>
   );

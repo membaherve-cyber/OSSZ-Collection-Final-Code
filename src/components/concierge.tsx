@@ -24,6 +24,21 @@ export function Concierge({
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [nudge, setNudge] = useState(false);
+  const [queuedPrompt, setQueuedPrompt] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onOpenRequest = (event: Event) => {
+      const detail = (event as CustomEvent<{ prompt?: string }>).detail;
+      setNudge(false);
+      setOpen(true);
+      if (detail?.prompt && typeof detail.prompt === "string" && detail.prompt.trim()) {
+        setQueuedPrompt(detail.prompt.trim());
+      }
+    };
+    window.addEventListener("ossz:open-concierge", onOpenRequest);
+    return () => window.removeEventListener("ossz:open-concierge", onOpenRequest);
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -70,6 +85,8 @@ export function Concierge({
           greeting={greeting}
           whatsappUrl={whatsappUrl}
           whatsappNumber={whatsappNumber}
+          initialPrompt={queuedPrompt}
+          onConsumePrompt={() => setQueuedPrompt(null)}
           onClose={() => setOpen(false)}
         />
       ) : null}

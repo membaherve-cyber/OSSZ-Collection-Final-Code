@@ -310,7 +310,12 @@ export async function notifyOrderPlaced(orderId: number) {
     ``,
     `───────────────────────────────────────────`,
     `  Subtotal:      ${formatXAF(order.subtotal)}`,
-    ...(order.discount > 0 ? [`  Discount:      −${formatXAF(order.discount)}`] : []),
+    ...(order.discount > 0
+      ? [`  Discount:      −${formatXAF(order.discount)}${order.couponCode ? ` (${order.couponCode})` : ""}`]
+      : []),
+    ...(order.shippingDiscount > 0
+      ? [`  Ship. waived:  −${formatXAF(order.shippingDiscount)}`]
+      : []),
     `  Delivery:      ${order.deliveryFee === 0 ? "Complimentary" : formatXAF(order.deliveryFee)}`,
     `  TOTAL:         ${formatXAF(order.total)}`,
     `───────────────────────────────────────────`,
@@ -350,7 +355,12 @@ export async function notifyOrderPlaced(orderId: number) {
       ...items.map((it) => `• ${it.productName} (${it.variantLabel}) × ${it.quantity} — ${formatXAF(it.unitPrice * it.quantity)}`),
       ``,
       `💰 Subtotal: ${formatXAF(order.subtotal)}`,
-      ...(order.discount > 0 ? [`🏷️ Discount: −${formatXAF(order.discount)}`] : []),
+      ...(order.discount > 0
+        ? [`🏷️ Discount: −${formatXAF(order.discount)}${order.couponCode ? ` (${order.couponCode})` : ""}`]
+        : []),
+      ...(order.shippingDiscount > 0
+        ? [`🎁 Shipping waived: −${formatXAF(order.shippingDiscount)}`]
+        : []),
       `🚚 Delivery: ${order.deliveryFee === 0 ? "Free" : formatXAF(order.deliveryFee)}`,
       `✅ *Total: ${formatXAF(order.total)}*`,
       ``,

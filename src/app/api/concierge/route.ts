@@ -133,10 +133,10 @@ export async function POST(request: Request) {
   // parallel with the knowledge-base answer. Gemini is preferred when it
   // lands in the grace window; otherwise the knowledge-base
   // reply is returned immediately — the visitor never waits on the API.
-  const system = await buildSystemPrompt(locale);
+  const system = await buildSystemPrompt(locale, user);
   const state = deriveState(history);
   const geminiP = callGemini(system, history);
-  const kb = await fallbackReply(last.content, state, sessionId);
+  const kb = await fallbackReply(last.content, state, sessionId, user);
 
   // Retrieval-first rule: when the grounded reply carries real product cards
   // (verified catalogue results), it always wins over LLM prose — the LLM

@@ -9,6 +9,7 @@ import { LanguageSwitcher } from "@/components/language-switcher";
 const LINKS = [
   { href: "/shop", key: "nav.shop" },
   { href: "/collections", key: "nav.collections" },
+  { href: "/offers-rewards", key: "nav.offers" },
   { href: "/lookbook", key: "nav.lookbook" },
   { href: "/journal", key: "nav.journal" },
   { href: "/appointments", key: "nav.appointments" },
@@ -72,26 +73,26 @@ export function HeaderNav({
           <img src="/logo-ossz.png" alt="OSSZ Collections" className="h-7 w-auto" style={{height: '28px', width: 'auto'}} />
         </Link>
 
-        <nav className="hidden md:flex items-center gap-7 text-[0.78rem] tracking-[0.14em] uppercase">
+        <nav className="hidden md:flex items-center gap-4 lg:gap-6 text-[0.7rem] lg:text-[0.75rem] tracking-[0.12em] uppercase">
           {LINKS.slice(0, 3).map((link) => (
             <Link
               key={link.href}
               href={link.href}
-              className={`link-underline transition-colors ${
+              className={`link-underline whitespace-nowrap transition-colors ${
                 pathname.startsWith(link.href) ? "text-accent" : "text-ink-soft hover:text-ink"
               }`}
             >
               {t(locale, link.key)}
             </Link>
           ))}
-          <Link href="/" aria-label="OSSZ Collections" className="relative inline-block shrink-0 mx-2" style={{ width: '97px', height: '35px' }}>
+          <Link href="/" aria-label="OSSZ Collections" className="relative inline-block shrink-0 mx-1 lg:mx-2" style={{ width: '97px', height: '35px' }}>
             <span className="absolute inset-0" style={{ backgroundImage: 'url(/logo-ossz.png)', backgroundSize: 'contain', backgroundRepeat: 'no-repeat', backgroundPosition: 'left center' }} />
           </Link>
           {LINKS.slice(3).map((link) => (
             <Link
               key={link.href}
               href={link.href}
-              className={`link-underline transition-colors ${
+              className={`link-underline whitespace-nowrap transition-colors ${
                 pathname.startsWith(link.href) ? "text-accent" : "text-ink-soft hover:text-ink"
               }`}
             >

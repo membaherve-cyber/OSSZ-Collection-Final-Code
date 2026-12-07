@@ -1,6 +1,10 @@
 import Link from "next/link";
 import type { Metadata } from "next";
-import { getCart, listDeliveryZones } from "@/lib/store";
+import { AlertCircle, Sparkles, Truck } from "lucide-react";
+import { clearCartCouponNotice } from "@/lib/actions";
+import { PromoMediaStrip } from "@/components/promo-media-strip";
+import { getCart, getSettings, listDeliveryZones } from "@/lib/store";
+import { evaluateCartDiscounts } from "@/lib/discounts";
 import { getLocale } from "@/lib/locale-server";
 import { getCurrentUser } from "@/lib/auth";
 import { t } from "@/lib/i18n-pages";
@@ -13,21 +17,58 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Your cart" };
 
 export default async function CartPage() {
-  const [cart, zones, locale, user] = await Promise.all([
+  const [cart, zones, settings, locale, user] = await Promise.all([
     getCart(),
     listDeliveryZones(),
+    getSettings(),
     getLocale(),
     getCurrentUser(),
   ]);
-  // Delivery at checkout is national shipping or free in-store pickup;
-  // the estimate shown here is the national shipping fee.
+
   const cheapest = zones.filter((z) => z.fee > 0).sort((a, b) => a.fee - b.fee)[0];
-  const estimate = cheapest?.fee ?? 6500;
-  const total = Math.max(cart.subtotal - cart.discount, 0) + estimate;
+  const baseEstimate = cheapest?.fee ?? 6500;
+  const estimateMethod = cheapest?.method ?? "national";
+
+  const pricing =
+    cart.lines.length > 0
+      ? await evaluateCartDiscounts({
+          lines: cart.lines,
+          couponCodes: cart.couponCodes,
+          customer: user
+            ? { userId: user.id, email: user.email, phone: user.phone }
+            : undefined,
+          deliveryMethod: estimateMethod,
+          baseDeliveryFee: baseEstimate,
+          freeDeliveryThreshold: Number(settings.free_delivery_threshold) || 0,
+          mode: "cart_preview",
+        })
+      : cart.pricing;
+
+  const productPromos = pricing.appliedPromotions.filter((p) => p.discountAmount > 0);
+  const shippingPromos = pricing.appliedPromotions.filter((p) => p.shippingDiscount > 0);
 
   return (
     <div className="wrap py-12 md:py-16">
       <h1 className="display text-4xl">{t(locale, "cart.title")}</h1>
+
+      <PromoMediaStrip placement="cart" compact className="mt-6" />
+
+      {cart.couponNotice ? (
+        <div
+          role="alert"
+          className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-sm border border-amber-300 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-950"
+        >
+          <span className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden />
+            <span>{cart.couponNotice}</span>
+          </span>
+          <form action={clearCartCouponNotice}>
+            <button type="submit" className="text-[0.68rem] font-medium uppercase tracking-wider underline">
+              Dismiss
+            </button>
+          </form>
+        </div>
+      ) : null}
 
       {cart.lines.length === 0 ? (
         <div className="mt-10">
@@ -44,34 +85,117 @@ export default async function CartPage() {
       ) : (
         <div className="mt-8 grid gap-10 lg:grid-cols-[1.6fr_1fr]">
           <div>
+            {pricing.automaticHint ? (
+              <div className="mb-5 flex items-start gap-2.5 rounded-sm border border-accent/30 bg-accent-soft/60 px-4 py-3 text-xs text-ink-soft">
+                <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                <span>{pricing.automaticHint.message}</span>
+              </div>
+            ) : null}
+
             <CartLines lines={cart.lines} />
-            <Link href="/shop" className="mt-6 inline-block text-xs tracking-[0.14em] uppercase text-ink-soft link-underline">
+            <Link
+              href="/shop"
+              className="mt-6 inline-block text-xs tracking-[0.14em] uppercase text-ink-soft link-underline"
+            >
               {t(locale, "cart.continue")}
             </Link>
           </div>
 
           <aside className="card h-fit p-6 lg:sticky lg:top-32">
             <h2 className="display text-2xl">{t(locale, "cart.summary")}</h2>
-            <dl className="mt-5 space-y-2 text-sm">
-              <Row label={t(locale, "cart.subtotal")} value={formatXAF(cart.subtotal)} />
-              {cart.discount > 0 ? (
-                <Row
-                  label={`${t(locale, "cart.discount")} (${cart.couponCode})`}
-                  value={`− ${formatXAF(cart.discount)}`}
-                />
-              ) : null}
-              <Row
-                label={t(locale, "cart.deliveryEstimate")}
-                value={estimate === 0 ? t(locale, "cart.complimentary") : formatXAF(estimate)}
-              />
+            <dl className="mt-5 space-y-2.5 text-sm">
+              <Row label={t(locale, "cart.subtotal")} value={formatXAF(pricing.subtotal)} />
+
+              {productPromos.map((promo) => (
+                <div
+                  key={promo.couponId}
+                  className="flex items-start justify-between gap-2 text-emerald-800"
+                >
+                  <dt className="flex flex-wrap items-center gap-1.5">
+                    <span>
+                      {promo.isAutomatic
+                        ? promo.name
+                        : `${t(locale, "cart.discount")} (${promo.code})`}
+                    </span>
+                    {promo.isAutomatic ? (
+                      <span className="rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[0.6rem] font-medium uppercase tracking-wider">
+                        Auto
+                      </span>
+                    ) : null}
+                  </dt>
+                  <dd className="whitespace-nowrap font-medium">
+                    − {formatXAF(promo.discountAmount)}
+                  </dd>
+                </div>
+              ))}
+
+              <div className="flex items-start justify-between gap-2 text-ink-soft">
+                <dt className="flex items-center gap-1.5">
+                  <span>{t(locale, "cart.deliveryEstimate")}</span>
+                  {shippingPromos.length > 0 ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[0.6rem] font-medium uppercase tracking-wider text-emerald-800">
+                      <Truck className="h-2.5 w-2.5" />
+                      Waived
+                    </span>
+                  ) : null}
+                </dt>
+                <dd className="whitespace-nowrap">
+                  {pricing.shippingDiscount > 0 ? (
+                    <span className="text-emerald-800">
+                      <span className="mr-1.5 text-xs text-muted line-through">
+                        {formatXAF(pricing.baseDeliveryFee)}
+                      </span>
+                      {t(locale, "cart.complimentary")}
+                    </span>
+                  ) : pricing.deliveryFee === 0 ? (
+                    t(locale, "cart.complimentary")
+                  ) : (
+                    formatXAF(pricing.deliveryFee)
+                  )}
+                </dd>
+              </div>
+
               <Row label={t(locale, "cart.vat")} value={t(locale, "cart.vatIncluded")} />
-              <div className="mt-3 flex justify-between border-t border-line pt-3 text-base">
+              <div className="mt-3 flex justify-between border-t border-line pt-3 text-base text-ink">
                 <dt>{t(locale, "cart.total")}</dt>
-                <dd>{formatXAF(total)}</dd>
+                <dd className="font-medium">{formatXAF(pricing.total)}</dd>
               </div>
             </dl>
 
-            <CouponForm current={cart.couponCode} />
+            {pricing.pendingVerificationNote ? (
+              <p className="mt-3 rounded-sm border border-amber-200 bg-amber-50 px-3 py-2 text-[0.72rem] leading-relaxed text-amber-900">
+                {pricing.pendingVerificationNote}
+              </p>
+            ) : null}
+
+            {pricing.skippedPromotions.length > 0 ? (
+              <p className="mt-2.5 text-[0.72rem] leading-relaxed text-muted">
+                {pricing.skippedPromotions
+                  .map(
+                    (s) =>
+                      `${s.isAutomatic ? s.name : s.code} was not combined (best eligible discount applied).`,
+                  )
+                  .join(" ")}
+              </p>
+            ) : null}
+
+            <CouponForm
+              appliedCodes={cart.couponCodes}
+              appliedPromotions={pricing.appliedPromotions}
+              rejectedCodes={pricing.rejectedCodes}
+              label={t(locale, "cart.coupon")}
+              context={{
+                zoneId: cheapest?.id,
+                deliveryMethod: estimateMethod,
+              }}
+            />
+            <p className="mt-2.5 text-xs text-muted">
+              <Link href="/offers-rewards#coupons" className="text-accent link-underline">
+                {locale === "fr"
+                  ? "Voir les codes promo et récompenses disponibles →"
+                  : "Browse available coupon codes & rewards →"}
+              </Link>
+            </p>
 
             {user ? (
               <Link href="/checkout" className="btn btn-primary mt-6 w-full">

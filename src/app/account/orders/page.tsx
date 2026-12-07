@@ -45,7 +45,21 @@ export default async function AccountOrders() {
                   <li key={item.id}>{item.quantity} × {item.productName} <span className="text-muted">({item.variantLabel})</span></li>
                 ))}
               </ul>
-              <p className="mt-3 border-t border-line pt-3 text-sm">Total {formatXAF(order.total)}</p>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-sm">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-ink-soft">
+                  {order.discount > 0 ? (
+                    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-emerald-800">
+                      Discount{order.couponCode ? ` (${order.couponCode})` : ""}: −{formatXAF(order.discount)}
+                    </span>
+                  ) : null}
+                  {order.shippingDiscount > 0 ? (
+                    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-emerald-800">
+                      Shipping waived: −{formatXAF(order.shippingDiscount)}
+                    </span>
+                  ) : null}
+                </div>
+                <p className="font-medium text-ink">Total {formatXAF(order.total)}</p>
+              </div>
             </article>
           ))}
         </div>

@@ -60,12 +60,75 @@ export default async function AdminOrderDetail({ params }: { params: Promise<{ i
               ))}
             </tbody>
           </table>
-          <dl className="mt-4 space-y-1 text-sm text-ink-soft">
+          <dl className="mt-4 space-y-1.5 text-sm text-ink-soft">
             <div className="flex justify-between"><dt>Subtotal</dt><dd>{formatXAF(order.subtotal)}</dd></div>
-            {order.discount > 0 ? <div className="flex justify-between"><dt>Discount {order.couponCode}</dt><dd>− {formatXAF(order.discount)}</dd></div> : null}
-            <div className="flex justify-between"><dt>Delivery</dt><dd>{formatXAF(order.deliveryFee)}</dd></div>
+            {Array.isArray(order.appliedPromotions) && order.appliedPromotions.some((p) => p.discountAmount > 0) ? (
+              order.appliedPromotions
+                .filter((p) => p.discountAmount > 0)
+                .map((promo) => (
+                  <div key={promo.couponId} className="flex justify-between text-emerald-800">
+                    <dt>{promo.label}</dt>
+                    <dd>− {formatXAF(promo.discountAmount)}</dd>
+                  </div>
+                ))
+            ) : order.discount > 0 ? (
+              <div className="flex justify-between text-emerald-800">
+                <dt>Discount {order.couponCode}</dt>
+                <dd>− {formatXAF(order.discount)}</dd>
+              </div>
+            ) : null}
+            <div className="flex justify-between">
+              <dt>Delivery{order.shippingDiscount > 0 ? " (shipping discount applied)" : ""}</dt>
+              <dd>
+                {order.shippingDiscount > 0 ? (
+                  <span className="text-emerald-800">
+                    <span className="mr-1.5 text-xs text-muted line-through">
+                      {formatXAF(order.deliveryFee + order.shippingDiscount)}
+                    </span>
+                    {order.deliveryFee === 0 ? "Waived" : formatXAF(order.deliveryFee)}
+                  </span>
+                ) : (
+                  formatXAF(order.deliveryFee)
+                )}
+              </dd>
+            </div>
+            {order.discount > 0 ? (
+              <div className="flex justify-between text-xs text-muted">
+                <dt>Discounted subtotal</dt>
+                <dd>
+                  {formatXAF(
+                    order.discountedSubtotal > 0
+                      ? order.discountedSubtotal
+                      : Math.max(0, order.subtotal - order.discount),
+                  )}
+                </dd>
+              </div>
+            ) : null}
             <div className="flex justify-between border-t border-line pt-2 text-base text-ink"><dt>Total</dt><dd>{formatXAF(order.total)}</dd></div>
           </dl>
+          {order.couponCode || order.couponId || (order.redemptionStatus && order.redemptionStatus !== "none") ? (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-canvas px-4 py-2.5 text-xs text-ink-soft">
+              <div className="space-x-2">
+                <span className="font-medium text-ink">Promotion record:</span>
+                {order.couponCode ? <span className="font-mono">{order.couponCode}</span> : null}
+                {order.couponId ? <span className="text-muted">(#{order.couponId})</span> : null}
+                {order.couponType ? (
+                  <span className="text-muted">· {order.couponType.replace(/_/g, " ")}</span>
+                ) : null}
+              </div>
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-[0.64rem] font-medium uppercase tracking-wider ${
+                  order.redemptionStatus === "redeemed"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : order.redemptionStatus === "released"
+                      ? "border-red-200 bg-red-50 text-red-700"
+                      : "border-amber-200 bg-amber-50 text-amber-800"
+                }`}
+              >
+                {order.redemptionStatus || "none"}
+              </span>
+            </div>
+          ) : null}
         </div>
 
         <div className="space-y-6">
@@ -93,9 +156,10 @@ export default async function AdminOrderDetail({ params }: { params: Promise<{ i
             <form action={updatePaymentStatusAction} className="mt-2 flex gap-2">
               <input type="hidden" name="id" value={order.id} />
               <select name="paymentStatus" defaultValue={order.paymentStatus} className="field">
-                <option value="pending">Pending</option>
-                <option value="paid">Paid</option>
-                <option value="refunded">Refunded</option>
+                <option value="pending">Pending (reservation held)</option>
+                <option value="paid">Paid (redeem coupon)</option>
+                <option value="failed">Failed (release coupon)</option>
+                <option value="refunded">Refunded (release coupon)</option>
               </select>
               <button className="btn btn-secondary btn-sm">Save</button>
             </form>

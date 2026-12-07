@@ -13,6 +13,7 @@ import {
   homeBlocks,
   journalPosts,
   lookbookItems,
+  loyaltyTransactions,
   media,
   notifications,
   productImages,
@@ -28,15 +29,148 @@ import { cleanupUnusedImageKitAssets } from "@/lib/imagekit";
 import { parseVideoLink } from "@/lib/social-video";
 import { ORDER_STATUSES, slugify } from "@/lib/utils";
 import { notifyOrderStatus } from "@/lib/notify";
+import { getSettings } from "@/lib/store";
+import {
+  LOYALTY_BENEFIT_TEMPLATES,
+  awardLoyaltyPointsForOrder,
+  sanitizePromoBadge,
+} from "@/lib/offers";
+import {
+  markOrderRedemptionsRedeemed,
+  releaseOrderRedemptions,
+} from "@/lib/discounts";
 import type { ActionState } from "@/lib/actions";
 
 const VALID_ROLES = new Set(["customer", "uploader", "staff", "admin"]);
 const VALID_ORDER_STATUSES = new Set<string>(ORDER_STATUSES);
 const VALID_PAYMENT_STATUSES = new Set(["pending", "paid", "failed", "refunded", "awaiting_verification"]);
 const VALID_APPOINTMENT_STATUSES = new Set(["requested", "confirmed", "completed", "cancelled", "no_show"]);
-const VALID_COUPON_TYPES = new Set(["percentage", "fixed", "free_delivery"]);
+const VALID_COUPON_TYPES = new Set([
+  "percentage",
+  "fixed",
+  "first_order",
+  "free_delivery",
+  "automatic",
+]);
+const VALID_DISCOUNT_MODES = new Set(["percentage", "fixed", "free_shipping", "tiered"]);
+const VALID_COUPON_STATUSES = new Set(["draft", "active", "disabled"]);
+const VALID_APPLIES_TO = new Set(["all", "products", "categories", "collections", "variants"]);
+const VALID_CUSTOMER_ELIG = new Set(["all", "first_order", "registered", "returning", "specific"]);
+const VALID_BANNER_PLACEMENTS = new Set(["homepage", "offers_page", "cart", "checkout"]);
+
+function parseBannerPlacementsField(raw: FormDataEntryValue | null): string[] {
+  if (!raw) return [];
+  const str = String(raw).trim();
+  if (!str) return [];
+  try {
+    const parsed = JSON.parse(str);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(
+        parsed
+          .map((v) => String(v ?? "").trim())
+          .filter((v) => VALID_BANNER_PLACEMENTS.has(v)),
+      ),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function parseIdArrayField(raw: FormDataEntryValue | null): number[] {
+  if (!raw) return [];
+  const str = String(raw).trim();
+  if (!str) return [];
+  try {
+    const parsed = JSON.parse(str);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<number>();
+    const out: number[] = [];
+    for (const v of parsed) {
+      const n = Math.trunc(Number(v));
+      if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+        seen.add(n);
+        out.push(n);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function parseDeliveryMethodsField(raw: FormDataEntryValue | null): string[] {
+  if (!raw) return [];
+  const str = String(raw).trim();
+  if (!str) return [];
+  try {
+    const parsed = JSON.parse(str);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(
+        parsed
+          .map((v) => String(v ?? "").trim())
+          .filter((v) => VALID_DELIVERY_METHODS.has(v)),
+      ),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function parseTiersField(raw: FormDataEntryValue | null): Array<{
+  minQty: number;
+  minSubtotal: number;
+  mode: "percentage" | "fixed";
+  value: number;
+}> {
+  if (!raw) return [];
+  const str = String(raw).trim();
+  if (!str) return [];
+  try {
+    const parsed = JSON.parse(str);
+    if (!Array.isArray(parsed)) return [];
+    const out: Array<{
+      minQty: number;
+      minSubtotal: number;
+      mode: "percentage" | "fixed";
+      value: number;
+    }> = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const minQty = Math.max(0, Math.trunc(Number(obj.minQty ?? 0) || 0));
+      const minSubtotal = Math.max(0, Math.trunc(Number(obj.minSubtotal ?? 0) || 0));
+      const mode = obj.mode === "fixed" ? "fixed" : "percentage";
+      const valRaw = Number(obj.value ?? 0);
+      if (!Number.isFinite(valRaw) || valRaw <= 0) continue;
+      const clamped = mode === "percentage" ? Math.min(100, valRaw) : valRaw;
+      out.push({ minQty, minSubtotal, mode, value: Math.round(clamped * 100) / 100 });
+    }
+    return out
+      .sort((a, b) => a.minQty - b.minQty || a.minSubtotal - b.minSubtotal)
+      .slice(0, 12);
+  } catch {
+    return [];
+  }
+}
 const VALID_JOURNAL_STATUSES = new Set(["draft", "published"]);
-const VALID_BLOCK_TYPES = new Set(["hero", "banner", "quote", "editorial", "lookbook", "feature"]);
+const VALID_BLOCK_TYPES = new Set([
+  "hero",
+  "banner",
+  "quote",
+  "editorial",
+  "lookbook",
+  "feature",
+  "announcement",
+]);
+
+function parseOptionalDate(raw: FormDataEntryValue | null): Date | null {
+  const s = String(raw ?? "").trim();
+  if (!s) return null;
+  const ts = Date.parse(s);
+  return Number.isNaN(ts) ? null : new Date(ts);
+}
 const VALID_DELIVERY_METHODS = new Set(["douala_local", "national", "pickup"]);
 
 function posInt(raw: FormDataEntryValue | null): number {
@@ -78,10 +212,20 @@ export async function trackOrderAction(formData: FormData) {
   )[0];
   if (!order) return;
   await db.update(orders).set({ status, updatedAt: new Date() }).where(eq(orders.id, order.id));
+  if (status === "delivered") {
+    await markOrderRedemptionsRedeemed(order.id).catch(() => {});
+    const settingsMap = await getSettings();
+    await awardLoyaltyPointsForOrder(order.id, "delivered", settingsMap).catch(() => {});
+  } else if (status === "cancelled" || status === "returned") {
+    await releaseOrderRedemptions(order.id, `Order marked ${status}`).catch(() => {});
+  }
   await notifyOrderStatus(order.id, status);
   await log(user.id, user.email, "order.quickTrack", `${orderNumber} → ${status}`);
   revalidatePath("/admin/orders");
   revalidatePath(`/admin/orders/${order.id}`);
+  revalidatePath("/admin/coupons");
+  revalidatePath("/account/rewards");
+  revalidatePath("/offers-rewards");
 }
 
 export async function updateOrderStatusAction(formData: FormData) {
@@ -90,10 +234,20 @@ export async function updateOrderStatusAction(formData: FormData) {
   const status = String(formData.get("status") ?? "").trim();
   if (!id || !VALID_ORDER_STATUSES.has(status)) return;
   await db.update(orders).set({ status, updatedAt: new Date() }).where(eq(orders.id, id));
+  if (status === "delivered") {
+    await markOrderRedemptionsRedeemed(id).catch(() => {});
+    const settingsMap = await getSettings();
+    await awardLoyaltyPointsForOrder(id, "delivered", settingsMap).catch(() => {});
+  } else if (status === "cancelled" || status === "returned") {
+    await releaseOrderRedemptions(id, `Order marked ${status}`).catch(() => {});
+  }
   await notifyOrderStatus(id, status);
   await log(user.id, user.email, "order.status", `Order ${id} → ${status}`);
   revalidatePath("/admin/orders");
   revalidatePath(`/admin/orders/${id}`);
+  revalidatePath("/admin/coupons");
+  revalidatePath("/account/rewards");
+  revalidatePath("/offers-rewards");
 }
 
 export async function updatePaymentStatusAction(formData: FormData) {
@@ -102,8 +256,20 @@ export async function updatePaymentStatusAction(formData: FormData) {
   const paymentStatus = String(formData.get("paymentStatus") ?? "").trim();
   if (!id || !VALID_PAYMENT_STATUSES.has(paymentStatus)) return;
   await db.update(orders).set({ paymentStatus, updatedAt: new Date() }).where(eq(orders.id, id));
+  if (paymentStatus === "paid") {
+    // Idempotent: marks reserved coupon allocations as 'redeemed' exactly once (§6)
+    await markOrderRedemptionsRedeemed(id).catch(() => {});
+    const settingsMap = await getSettings();
+    await awardLoyaltyPointsForOrder(id, "paid", settingsMap).catch(() => {});
+  } else if (paymentStatus === "failed" || paymentStatus === "refunded") {
+    // Releases reservation/redemption immediately so allowance is returned (§6)
+    await releaseOrderRedemptions(id, `Payment marked ${paymentStatus}`).catch(() => {});
+  }
   await log(user.id, user.email, "order.payment", `Order ${id} → ${paymentStatus}`);
   revalidatePath(`/admin/orders/${id}`);
+  revalidatePath("/admin/coupons");
+  revalidatePath("/account/rewards");
+  revalidatePath("/offers-rewards");
 }
 
 /* --------------------------- Inventory ------------------------------ */
@@ -160,6 +326,20 @@ export async function saveProductAction(_prev: ActionState, formData: FormData):
     careInstructions: String(formData.get("careInstructions") ?? ""),
     videoUrl: normalizedVideoUrl,
     basePrice: nonNegInt(formData.get("basePrice"), 0),
+    ...(formData.has("promoManaged")
+      ? (() => {
+          const base = nonNegInt(formData.get("basePrice"), 0);
+          const rawPromo = String(formData.get("promoPrice") ?? "").trim();
+          const parsedPromo = rawPromo ? posInt(rawPromo) : 0;
+          const promoPrice = parsedPromo > 0 && parsedPromo < base ? parsedPromo : null;
+          return {
+            promoPrice,
+            promoBadge: promoPrice ? sanitizePromoBadge(String(formData.get("promoBadge") ?? "")) : "",
+            promoStartsAt: promoPrice ? parseOptionalDate(formData.get("promoStartsAt")) : null,
+            promoEndsAt: promoPrice ? parseOptionalDate(formData.get("promoEndsAt")) : null,
+          };
+        })()
+      : {}),
     categoryId: posInt(formData.get("categoryId")) || null,
     collectionId: posInt(formData.get("collectionId")) || null,
     isPublished: formData.get("isPublished") === "on",
@@ -229,6 +409,7 @@ export async function saveProductAction(_prev: ActionState, formData: FormData):
   revalidatePath(`/admin/products/${productId}`);
   revalidatePath("/shop");
   revalidatePath(`/product/${values.slug}`);
+  revalidatePath("/offers-rewards");
   return { ok: true, message: `“${values.name}” saved and live on the site.` };
 }
 
@@ -429,6 +610,8 @@ export async function saveHomeBlockAction(_prev: ActionState, formData: FormData
     videoUrl,
     ctaLabel: String(formData.get("ctaLabel") ?? ""),
     ctaHref,
+    startsAt: parseOptionalDate(formData.get("startsAt")),
+    expiresAt: parseOptionalDate(formData.get("expiresAt")),
     sortOrder: nonNegInt(formData.get("sortOrder"), 0),
     isPublished: formData.get("isPublished") === "on",
   };
@@ -442,10 +625,11 @@ export async function saveHomeBlockAction(_prev: ActionState, formData: FormData
     if (oldUrls.length > 0) await cleanupUnusedImageKitAssets(oldUrls);
   }
 
-  await log(user.id, user.email, "home.block.save", values.heading);
+  await log(user.id, user.email, "home.block.save", `${values.type}: ${values.heading}`);
   revalidatePath("/admin/homepage");
+  revalidatePath("/offers-rewards");
   revalidatePath("/");
-  return { ok: true, message: "Homepage updated — view the live site to see it." };
+  return { ok: true, message: "Block saved — live storefront updated." };
 }
 
 export async function deleteHomeBlockAction(formData: FormData) {
@@ -469,6 +653,7 @@ export async function deleteHomeBlockAction(formData: FormData) {
     await cleanupUnusedImageKitAssets([existing.imageUrl, existing.videoUrl, ...oldSlides]);
   }
   revalidatePath("/admin/homepage");
+  revalidatePath("/offers-rewards");
   revalidatePath("/");
 }
 
@@ -701,46 +886,574 @@ export async function deleteMediaAction(formData: FormData) {
 
 export async function saveCouponAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const user = await requireRole("admin");
-  const code = String(formData.get("code") ?? "").trim().toUpperCase().slice(0, 64);
-  if (!code) return { ok: false, message: "A code is required." };
+  const editId = posInt(formData.get("id"));
+
   const rawType = String(formData.get("type") ?? "percentage").trim();
   const type = VALID_COUPON_TYPES.has(rawType) ? rawType : "percentage";
-  const rawValue = nonNegInt(formData.get("value"), 0);
-  const value = type === "percentage" ? Math.min(100, rawValue) : rawValue;
+  const isAutomatic = type === "automatic" || formData.get("isAutomatic") === "true";
+
+  const rawName = String(formData.get("name") ?? formData.get("title") ?? "").trim().slice(0, 120);
+  const rawCodeInput = String(formData.get("code") ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, "-")
+    .replace(/[^A-Z0-9_-]/g, "")
+    .slice(0, 64);
+
+  let code = rawCodeInput;
+  if (!code) {
+    if (isAutomatic) {
+      const slugBase = slugify(rawName || "PROMO")
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, "")
+        .slice(0, 14);
+      const rand = Math.random().toString(36).toUpperCase().slice(2, 6);
+      code = `AUTO-${slugBase || "PROMO"}-${rand}`;
+    } else {
+      return { ok: false, message: "A unique coupon code is required." };
+    }
+  }
+  const name = rawName || code;
+  const title = rawName || "";
+  const description = String(formData.get("description") ?? "").trim().slice(0, 500);
+
+  const rawMode = String(formData.get("discountMode") ?? "").trim();
+  let discountMode: string;
+  if (type === "free_delivery") {
+    discountMode = "free_shipping";
+  } else if (type === "percentage") {
+    discountMode = "percentage";
+  } else if (type === "fixed") {
+    discountMode = "fixed";
+  } else if (type === "first_order") {
+    discountMode = rawMode === "fixed" ? "fixed" : "percentage";
+  } else {
+    discountMode =
+      VALID_DISCOUNT_MODES.has(rawMode) && rawMode !== "free_shipping" ? rawMode : "percentage";
+  }
+
+  const rawValueStr = String(formData.get("discountValue") ?? formData.get("value") ?? "0").trim();
+  const parsedVal = Number(rawValueStr);
+  let numericValue =
+    Number.isFinite(parsedVal) && parsedVal >= 0 ? Math.round(parsedVal * 100) / 100 : 0;
+  if (discountMode === "percentage" && numericValue > 100) {
+    return { ok: false, message: "Percentage discount cannot exceed 100%." };
+  }
+  if (discountMode === "free_shipping") {
+    numericValue = 0;
+  }
+
+  const rawStatus = String(formData.get("status") ?? "active").trim().toLowerCase();
+  const status = VALID_COUPON_STATUSES.has(rawStatus) ? rawStatus : "active";
+  const isActive = status === "active";
+
+  const tiers = discountMode === "tiered" ? parseTiersField(formData.get("tiers")) : [];
+
+  if (status !== "draft") {
+    if ((discountMode === "percentage" || discountMode === "fixed") && numericValue <= 0) {
+      return { ok: false, message: "Please enter a discount value greater than 0." };
+    }
+    if (discountMode === "tiered") {
+      if (tiers.length === 0) {
+        return {
+          ok: false,
+          message: "Add at least one buy-more-save-more tier (or save as Draft).",
+        };
+      }
+      if (tiers.some((t) => t.minQty <= 0 && t.minSubtotal <= 0)) {
+        return {
+          ok: false,
+          message: "Each tier must require a minimum quantity or minimum subtotal.",
+        };
+      }
+    }
+  }
+
+  const currency = "XAF";
+  const startsAt = parseOptionalDate(formData.get("startsAt"));
+  const expiresAt = parseOptionalDate(formData.get("expiresAt"));
+  if (startsAt && expiresAt && expiresAt.getTime() <= startsAt.getTime()) {
+    return { ok: false, message: "Expiry date & time must be after the start date & time." };
+  }
+
+  const minSubtotal = nonNegInt(formData.get("minSubtotal"), 0);
+  const minQuantity = nonNegInt(formData.get("minQuantity"), 0);
+  const rawMax = String(formData.get("maxDiscount") ?? "").trim();
+  const maxDiscount = rawMax !== "" && Number(rawMax) > 0 ? Math.round(Number(rawMax)) : null;
+
   const usageLimit = nonNegInt(formData.get("usageLimit"), 0);
-  const expires = String(formData.get("expiresAt") ?? "").trim();
-  const expiresAt = expires && !Number.isNaN(Date.parse(expires)) ? new Date(expires) : null;
-  await db
-    .insert(coupons)
-    .values({
-      code,
-      type,
-      value,
-      usageLimit,
-      expiresAt,
-      isActive: true,
-    })
-    .onConflictDoUpdate({
-      target: coupons.code,
-      set: {
-        type,
-        value,
-        usageLimit,
-        expiresAt,
-      },
-    });
-  await log(user.id, user.email, "coupon.save", code);
+  const rawPerCustomer = nonNegInt(formData.get("perCustomerLimit"), 0);
+
+  const isStackable =
+    formData.get("isStackable") === "true" || formData.get("isStackable") === "on";
+  const priority = nonNegInt(formData.get("priority"), 0);
+
+  const rawAppliesTo = String(formData.get("appliesTo") ?? "all").trim();
+  const appliesTo = VALID_APPLIES_TO.has(rawAppliesTo) ? rawAppliesTo : "all";
+
+  const eligibleProductIds = parseIdArrayField(formData.get("eligibleProductIds"));
+  const eligibleCategoryIds = parseIdArrayField(formData.get("eligibleCategoryIds"));
+  const eligibleCollectionIds = parseIdArrayField(formData.get("eligibleCollectionIds"));
+  const eligibleVariantIds = parseIdArrayField(formData.get("eligibleVariantIds"));
+
+  const excludedProductIds = parseIdArrayField(formData.get("excludedProductIds"));
+  const excludedCategoryIds = parseIdArrayField(formData.get("excludedCategoryIds"));
+  const excludedCollectionIds = parseIdArrayField(formData.get("excludedCollectionIds"));
+  const eligibleDeliveryMethods =
+    type === "free_delivery"
+      ? parseDeliveryMethodsField(formData.get("eligibleDeliveryMethods"))
+      : [];
+
+  const rawCustElig = String(formData.get("customerEligibility") ?? "all").trim();
+  const customerEligibility =
+    type === "first_order"
+      ? "first_order"
+      : VALID_CUSTOMER_ELIG.has(rawCustElig)
+        ? rawCustElig
+        : "all";
+  const eligibleCustomerIds =
+    customerEligibility === "specific"
+      ? parseIdArrayField(formData.get("eligibleCustomerIds"))
+      : [];
+  const customerEmail =
+    customerEligibility === "specific"
+      ? String(formData.get("customerEmail") ?? "").trim().toLowerCase().slice(0, 160)
+      : "";
+  const firstOrderOnly = type === "first_order" || customerEligibility === "first_order";
+  const perCustomerLimit = firstOrderOnly ? 1 : rawPerCustomer;
+  const isPublic =
+    customerEligibility === "specific" || Boolean(customerEmail) || isAutomatic
+      ? false
+      : formData.get("isPublic") !== "false";
+
+  const campaignName = String(formData.get("campaignName") ?? "").trim().slice(0, 120);
+  const rawBannerUrl = String(formData.get("bannerImageUrl") ?? "").trim();
+  if (rawBannerUrl && !isSafeMediaOrLinkUrl(rawBannerUrl)) {
+    return { ok: false, message: "Promotional banner image must be an uploaded or valid image URL." };
+  }
+  const bannerImageUrl = rawBannerUrl;
+  const bannerPlacements = bannerImageUrl
+    ? parseBannerPlacementsField(formData.get("bannerPlacements"))
+    : [];
+
+  if (status !== "draft") {
+    if (appliesTo === "products" && eligibleProductIds.length === 0) {
+      return {
+        ok: false,
+        message: "Select at least one eligible product (or switch to All products).",
+      };
+    }
+    if (appliesTo === "categories" && eligibleCategoryIds.length === 0) {
+      return { ok: false, message: "Select at least one eligible category." };
+    }
+    if (appliesTo === "collections" && eligibleCollectionIds.length === 0) {
+      return { ok: false, message: "Select at least one eligible collection." };
+    }
+    if (appliesTo === "variants" && eligibleVariantIds.length === 0) {
+      return { ok: false, message: "Select at least one eligible product variant." };
+    }
+    if (customerEligibility === "specific" && eligibleCustomerIds.length === 0 && !customerEmail) {
+      return { ok: false, message: "Select at least one customer account or enter an email." };
+    }
+  }
+
+  const clash = await db
+    .select({ id: coupons.id })
+    .from(coupons)
+    .where(editId ? and(eq(coupons.code, code), ne(coupons.id, editId)) : eq(coupons.code, code))
+    .limit(1);
+
+  if (clash[0]) {
+    return {
+      ok: false,
+      message: `A promotion with code "${code}" already exists. Choose a unique code.`,
+    };
+  }
+
+  const payload = {
+    name,
+    code,
+    title,
+    description,
+    type,
+    discountMode,
+    value: Math.round(numericValue),
+    discountValue: numericValue.toFixed(2),
+    currency,
+    isAutomatic,
+    status,
+    isActive,
+    startsAt,
+    expiresAt,
+    minSubtotal,
+    minQuantity,
+    maxDiscount: discountMode === "percentage" || discountMode === "tiered" ? maxDiscount : null,
+    usageLimit,
+    perCustomerLimit,
+    isStackable,
+    priority,
+    appliesTo,
+    eligibleProductIds: appliesTo === "products" ? eligibleProductIds : [],
+    eligibleCategoryIds: appliesTo === "categories" ? eligibleCategoryIds : [],
+    eligibleCollectionIds: appliesTo === "collections" ? eligibleCollectionIds : [],
+    eligibleVariantIds: appliesTo === "variants" ? eligibleVariantIds : [],
+    excludedProductIds,
+    excludedCategoryIds,
+    excludedCollectionIds,
+    eligibleDeliveryMethods,
+    customerEligibility,
+    eligibleCustomerIds,
+    customerEmail,
+    firstOrderOnly,
+    isPublic,
+    campaignName,
+    bannerImageUrl,
+    bannerPlacements,
+    categorySlug: "",
+    tiers,
+    updatedAt: new Date(),
+  };
+
+  if (editId) {
+    const existing = await db
+      .select({ id: coupons.id, bannerImageUrl: coupons.bannerImageUrl })
+      .from(coupons)
+      .where(eq(coupons.id, editId))
+      .limit(1);
+    if (!existing[0]) {
+      return { ok: false, message: "Promotion not found." };
+    }
+    const prevBanner = existing[0].bannerImageUrl ?? "";
+    await db.update(coupons).set(payload).where(eq(coupons.id, editId));
+    // Safe post-DB-save ImageKit cleanup: delete replaced banner ONLY after commit & reference check
+    if (prevBanner && prevBanner !== bannerImageUrl) {
+      await cleanupUnusedImageKitAssets([prevBanner]);
+    }
+    await log(user.id, user.email, "coupon.update", `${name} (${code}) [${status}]`);
+  } else {
+    await db.insert(coupons).values(payload);
+    await log(user.id, user.email, "coupon.create", `${name} (${code}) [${status}]`);
+  }
+
+  revalidatePath("/");
   revalidatePath("/admin/coupons");
-  return { ok: true, message: `Code ${code} saved.` };
+  revalidatePath("/offers-rewards");
+  revalidatePath("/account/rewards");
+  revalidatePath("/cart");
+  revalidatePath("/checkout");
+  return {
+    ok: true,
+    message:
+      status === "draft"
+        ? `Draft "${name}" (${code}) saved.`
+        : editId
+          ? `Promotion "${name}" (${code}) updated.`
+          : `Promotion "${name}" (${code}) created.`,
+  };
 }
 
-export async function toggleCouponAction(formData: FormData) {
-  await requireRole("admin");
+export async function toggleCouponAction(formData: FormData): Promise<ActionState> {
+  const user = await requireRole("admin");
   const id = posInt(formData.get("id"));
-  if (!id) return;
-  const active = formData.get("isActive") === "true";
-  await db.update(coupons).set({ isActive: !active }).where(eq(coupons.id, id));
+  if (!id) return { ok: false, message: "Invalid promotion id." };
+  const row = (await db.select().from(coupons).where(eq(coupons.id, id)).limit(1))[0];
+  if (!row) return { ok: false, message: "Promotion not found." };
+
+  const nextActive = !row.isActive;
+  const nextStatus = nextActive ? "active" : "disabled";
+  await db
+    .update(coupons)
+    .set({ isActive: nextActive, status: nextStatus, updatedAt: new Date() })
+    .where(eq(coupons.id, id));
+  await log(user.id, user.email, "coupon.toggle", `${row.code} → ${nextStatus}`);
   revalidatePath("/admin/coupons");
+  revalidatePath("/offers-rewards");
+  revalidatePath("/account/rewards");
+  revalidatePath("/cart");
+  revalidatePath("/checkout");
+  return {
+    ok: true,
+    message: nextActive ? `${row.code} activated.` : `${row.code} disabled.`,
+  };
+}
+
+export async function duplicateCouponAction(id: number): Promise<ActionState> {
+  const user = await requireRole("admin");
+  const cleanId = Math.trunc(Number(id));
+  if (!Number.isInteger(cleanId) || cleanId <= 0) {
+    return { ok: false, message: "Invalid promotion id." };
+  }
+  const source = (await db.select().from(coupons).where(eq(coupons.id, cleanId)).limit(1))[0];
+  if (!source) return { ok: false, message: "Promotion not found." };
+
+  let candidateCode = "";
+  for (let attempt = 1; attempt <= 20; attempt += 1) {
+    const suffix = attempt === 1 ? "COPY" : `COPY${attempt}`;
+    const base = source.code.slice(0, Math.max(1, 63 - suffix.length));
+    const trial = `${base}-${suffix}`;
+    const clash = await db
+      .select({ id: coupons.id })
+      .from(coupons)
+      .where(eq(coupons.code, trial))
+      .limit(1);
+    if (!clash[0]) {
+      candidateCode = trial;
+      break;
+    }
+  }
+  if (!candidateCode) {
+    candidateCode = `${source.code.slice(0, 48)}-${Date.now().toString(36).toUpperCase()}`;
+  }
+
+  const copyName = `${source.name?.trim() || source.title?.trim() || source.code} (Copy)`.slice(
+    0,
+    120,
+  );
+
+  await db.insert(coupons).values({
+    name: copyName,
+    code: candidateCode,
+    title: copyName,
+    description: source.description,
+    type: source.type,
+    discountMode: source.discountMode,
+    value: source.value,
+    discountValue: source.discountValue,
+    currency: source.currency,
+    isAutomatic: source.isAutomatic,
+    status: "draft",
+    isActive: false,
+    startsAt: source.startsAt,
+    expiresAt: source.expiresAt,
+    minSubtotal: source.minSubtotal,
+    minQuantity: source.minQuantity,
+    maxDiscount: source.maxDiscount,
+    usageLimit: source.usageLimit,
+    perCustomerLimit: source.perCustomerLimit,
+    timesUsed: 0,
+    isStackable: source.isStackable,
+    priority: source.priority,
+    appliesTo: source.appliesTo,
+    eligibleProductIds: source.eligibleProductIds,
+    eligibleCategoryIds: source.eligibleCategoryIds,
+    eligibleCollectionIds: source.eligibleCollectionIds,
+    eligibleVariantIds: source.eligibleVariantIds,
+    excludedProductIds: source.excludedProductIds,
+    excludedCategoryIds: source.excludedCategoryIds,
+    excludedCollectionIds: source.excludedCollectionIds,
+    eligibleDeliveryMethods: source.eligibleDeliveryMethods,
+    customerEligibility: source.customerEligibility,
+    eligibleCustomerIds: source.eligibleCustomerIds,
+    customerEmail: source.customerEmail,
+    firstOrderOnly: source.firstOrderOnly,
+    isPublic: source.isPublic,
+    campaignName: source.campaignName,
+    bannerImageUrl: source.bannerImageUrl,
+    bannerPlacements: source.bannerPlacements,
+    categorySlug: source.categorySlug,
+    tiers: source.tiers,
+  });
+
+  await log(user.id, user.email, "coupon.duplicate", `${source.code} → ${candidateCode} (draft)`);
+  revalidatePath("/admin/coupons");
+  return { ok: true, message: `Duplicated as draft "${copyName}" (${candidateCode}).` };
+}
+
+export async function deleteCouponAction(id: number): Promise<ActionState> {
+  const user = await requireRole("admin");
+  const cleanId = Math.trunc(Number(id));
+  if (!Number.isInteger(cleanId) || cleanId <= 0) {
+    return { ok: false, message: "Invalid promotion id." };
+  }
+  const existing = (
+    await db
+      .select({
+        id: coupons.id,
+        code: coupons.code,
+        name: coupons.name,
+        bannerImageUrl: coupons.bannerImageUrl,
+      })
+      .from(coupons)
+      .where(eq(coupons.id, cleanId))
+      .limit(1)
+  )[0];
+  if (!existing) return { ok: false, message: "Promotion not found." };
+
+  await db.delete(coupons).where(eq(coupons.id, cleanId));
+  if (existing.bannerImageUrl) {
+    await cleanupUnusedImageKitAssets([existing.bannerImageUrl]);
+  }
+  await log(
+    user.id,
+    user.email,
+    "coupon.delete",
+    `${existing.name || existing.code} (${existing.code})`,
+  );
+  revalidatePath("/");
+  revalidatePath("/admin/coupons");
+  revalidatePath("/offers-rewards");
+  revalidatePath("/account/rewards");
+  revalidatePath("/cart");
+  revalidatePath("/checkout");
+  return { ok: true, message: `Promotion ${existing.code} deleted.` };
+}
+
+/* ------------------------ Loyalty Program ---------------------------- */
+
+export async function saveLoyaltySettingsAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const user = await requireRole("admin");
+  const enabled = formData.get("loyalty_enabled") === "on";
+  const programName = String(formData.get("loyalty_program_name") ?? "OSSZ Rewards")
+    .trim()
+    .slice(0, 80);
+  const pointsPerUnit = nonNegInt(formData.get("loyalty_points_per_unit"), 0);
+  const spendUnitXaf = nonNegInt(formData.get("loyalty_spend_unit_xaf"), 0);
+  const pointValueXaf = nonNegInt(formData.get("loyalty_point_value_xaf"), 0);
+  const minRedeemPoints = nonNegInt(formData.get("loyalty_min_redeem_points"), 0);
+  const rawAwardOn = String(formData.get("loyalty_award_on") ?? "delivered").trim();
+  const awardOn =
+    rawAwardOn === "paid" || rawAwardOn === "placed" ? rawAwardOn : "delivered";
+  const eligibilityNote = String(formData.get("loyalty_eligibility_note") ?? "")
+    .trim()
+    .slice(0, 400);
+  const redemptionNote = String(formData.get("loyalty_redemption_note") ?? "")
+    .trim()
+    .slice(0, 400);
+
+  if (enabled && pointsPerUnit > 0 && spendUnitXaf <= 0) {
+    return {
+      ok: false,
+      message: "Enter a spend unit (in FCFA) greater than 0 when setting points earned.",
+    };
+  }
+
+  // Parse active benefits strictly from explicit admin toggles
+  const benefits = LOYALTY_BENEFIT_TEMPLATES.map((tpl) => ({
+    key: tpl.key,
+    active: formData.get(`benefit_active_${tpl.key}`) === "on",
+    title:
+      String(formData.get(`benefit_title_${tpl.key}`) ?? "").trim().slice(0, 80) ||
+      tpl.defaultTitle,
+    description: String(formData.get(`benefit_desc_${tpl.key}`) ?? "")
+      .trim()
+      .slice(0, 220),
+  }));
+
+  // Optional newline-separated tiers format: "Tier Name | minPoints | Short note"
+  const rawTiers = String(formData.get("loyalty_tiers_text") ?? "").trim();
+  const tiers = rawTiers
+    ? rawTiers
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const [namePart, ptsPart, ...rest] = line.split("|").map((p) => p.trim());
+          return {
+            name: (namePart ?? "").slice(0, 60),
+            minPoints: Math.max(0, Math.trunc(Number(ptsPart ?? 0) || 0)),
+            note: rest.join(" · ").slice(0, 180),
+          };
+        })
+        .filter((t) => Boolean(t.name))
+        .sort((a, b) => a.minPoints - b.minPoints)
+        .slice(0, 8)
+    : [];
+
+  const entries: Array<[string, string]> = [
+    ["loyalty_enabled", enabled ? "true" : "false"],
+    ["loyalty_program_name", programName || "OSSZ Rewards"],
+    ["loyalty_points_per_unit", String(pointsPerUnit)],
+    ["loyalty_spend_unit_xaf", String(spendUnitXaf)],
+    ["loyalty_point_value_xaf", String(pointValueXaf)],
+    ["loyalty_min_redeem_points", String(minRedeemPoints)],
+    ["loyalty_award_on", awardOn],
+    ["loyalty_eligibility_note", eligibilityNote],
+    ["loyalty_redemption_note", redemptionNote],
+    ["loyalty_benefits_json", JSON.stringify(benefits)],
+    ["loyalty_tiers_json", JSON.stringify(tiers)],
+  ];
+
+  for (const [key, value] of entries) {
+    await db
+      .insert(settings)
+      .values({ key, value })
+      .onConflictDoUpdate({ target: settings.key, set: { value } });
+  }
+
+  await log(
+    user.id,
+    user.email,
+    "loyalty.settings.save",
+    enabled ? `Enabled (${programName})` : "Disabled",
+  );
+  revalidateTag("settings", "max");
+  revalidatePath("/admin/coupons");
+  revalidatePath("/offers-rewards");
+  revalidatePath("/account");
+  revalidatePath("/account/rewards");
+  return { ok: true, message: "Loyalty program configuration saved." };
+}
+
+export async function adjustLoyaltyPointsAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const adminUser = await requireRole("admin");
+  const targetUserId = posInt(formData.get("userId"));
+  const rawPoints = Math.trunc(Number(formData.get("points") ?? 0));
+  const rawType = String(formData.get("type") ?? "adjustment").trim();
+  const type =
+    rawType === "earn" || rawType === "redeem" || rawType === "bonus"
+      ? rawType
+      : "adjustment";
+  const description = String(formData.get("description") ?? "")
+    .trim()
+    .slice(0, 200);
+
+  if (!targetUserId) {
+    return { ok: false, message: "Select a customer account." };
+  }
+  if (!Number.isFinite(rawPoints) || rawPoints === 0) {
+    return { ok: false, message: "Enter a non-zero points amount." };
+  }
+
+  const target = (
+    await db
+      .select({ id: users.id, email: users.email })
+      .from(users)
+      .where(eq(users.id, targetUserId))
+      .limit(1)
+  )[0];
+  if (!target) {
+    return { ok: false, message: "Customer account not found." };
+  }
+
+  const signedPoints = type === "redeem" ? -Math.abs(rawPoints) : rawPoints;
+  await db.insert(loyaltyTransactions).values({
+    userId: target.id,
+    orderId: null,
+    points: signedPoints,
+    type,
+    description: description || (type === "redeem" ? "Points redeemed" : "Manual studio adjustment"),
+  });
+
+  await log(
+    adminUser.id,
+    adminUser.email,
+    "loyalty.points.adjust",
+    `${target.email}: ${signedPoints > 0 ? `+${signedPoints}` : signedPoints} pts (${type})`,
+  );
+  revalidatePath("/admin/coupons");
+  revalidatePath("/offers-rewards");
+  revalidatePath("/account");
+  revalidatePath("/account/rewards");
+  return {
+    ok: true,
+    message: `Recorded ${signedPoints > 0 ? `+${signedPoints}` : signedPoints} points for ${target.email}.`,
+  };
 }
 
 /* --------------------------- Appointments ---------------------------- */

@@ -12,6 +12,7 @@ import { LookbookVideo } from "@/components/lookbook-video";
 import { HeroParticleSlideshow } from "@/components/hero-particle-slideshow";
 import { resolveHeroSlides } from "@/lib/hero-slides";
 import { SocialVideoEmbed } from "@/components/social-video-embed";
+import { PromoMediaStrip } from "@/components/promo-media-strip";
 
 export const dynamic = "force-dynamic";
 export default async function HomePage() {
@@ -53,6 +54,9 @@ export default async function HomePage() {
         bookLabel={t(locale, "home.bookCta")}
       />
 
+      {/* Active ImageKit promotional banners targeted to homepage (renders null when none) */}
+      <PromoMediaStrip placement="homepage" className="wrap pt-12" />
+
       {/* New arrivals */}
       <section className="wrap py-20">
         <SectionHead
@@ -87,12 +91,20 @@ export default async function HomePage() {
               <p className="eyebrow text-white/70">{pick(locale, banner.eyebrow, banner.eyebrowFr)}</p>
               <h2 className="display text-3xl md:text-4xl">{pick(locale, banner.heading, banner.headingFr)}</h2>
               <p className="max-w-md text-sm leading-relaxed text-white/80">{pick(locale, banner.body, banner.bodyFr)}</p>
-              <Link
-                href={banner.ctaHref}
-                className="btn btn-secondary w-fit border-white text-white hover:bg-white hover:text-ink"
-              >
-                {pick(locale, banner.ctaLabel, banner.ctaLabelFr)}
-              </Link>
+              <div className="flex flex-wrap items-center gap-4">
+                <Link
+                  href={banner.ctaHref}
+                  className="btn btn-secondary w-fit border-white text-white hover:bg-white hover:text-ink"
+                >
+                  {pick(locale, banner.ctaLabel, banner.ctaLabelFr)}
+                </Link>
+                <Link
+                  href="/offers-rewards"
+                  className="text-xs uppercase tracking-[0.16em] text-white/80 underline-offset-4 hover:text-white hover:underline"
+                >
+                  {locale === "fr" ? "Offres & Fidélité →" : "Offers & Rewards →"}
+                </Link>
+              </div>
             </div>
           </div>
         </section>

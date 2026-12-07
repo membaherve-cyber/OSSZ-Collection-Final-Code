@@ -41,6 +41,51 @@ export default async function EditProduct({ params }: { params: Promise<{ id: st
           <label className="label" htmlFor="basePrice">Price in FCFA</label>
           <input id="basePrice" name="basePrice" type="number" defaultValue={product.basePrice} className="field" />
         </div>
+        <input type="hidden" name="promoManaged" value="1" />
+        <div>
+          <label className="label" htmlFor="promoPrice">Promotional price in FCFA (optional)</label>
+          <input
+            id="promoPrice"
+            name="promoPrice"
+            type="number"
+            min={0}
+            defaultValue={product.promoPrice ?? ""}
+            placeholder="Leave blank for regular price"
+            className="field"
+          />
+          <p className="mt-1 text-[0.7rem] text-muted">Must be lower than the regular price to appear on Offers &amp; Rewards.</p>
+        </div>
+        <div>
+          <label className="label" htmlFor="promoBadge">Promotional badge (optional)</label>
+          <select id="promoBadge" name="promoBadge" defaultValue={product.promoBadge ?? ""} className="field">
+            <option value="">No badge</option>
+            <option value="HOT DEAL">HOT DEAL</option>
+            <option value="LIMITED OFFER">LIMITED OFFER</option>
+            <option value="BEST PRICE">BEST PRICE</option>
+            <option value="FLASH SALE">FLASH SALE</option>
+            <option value="NEW PROMOTION">NEW PROMOTION</option>
+          </select>
+        </div>
+        <div>
+          <label className="label" htmlFor="promoStartsAt">Promotion starts (optional)</label>
+          <input
+            id="promoStartsAt"
+            name="promoStartsAt"
+            type="datetime-local"
+            defaultValue={product.promoStartsAt ? new Date(product.promoStartsAt).toISOString().slice(0, 16) : ""}
+            className="field"
+          />
+        </div>
+        <div>
+          <label className="label" htmlFor="promoEndsAt">Promotion expires (optional)</label>
+          <input
+            id="promoEndsAt"
+            name="promoEndsAt"
+            type="datetime-local"
+            defaultValue={product.promoEndsAt ? new Date(product.promoEndsAt).toISOString().slice(0, 16) : ""}
+            className="field"
+          />
+        </div>
         <div>
           <label className="label" htmlFor="categoryId">Category</label>
           <select id="categoryId" name="categoryId" defaultValue={product.categoryId ?? ""} className="field">

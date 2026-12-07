@@ -10,7 +10,8 @@ import { getCurrentUser } from "@/lib/auth";
 import { AddToCart } from "@/components/add-to-cart";
 import { ProductGallery } from "@/components/product-gallery";
 import { ProductGrid } from "@/components/product-grid";
-import { formatXAF, waLink } from "@/lib/utils";
+import { computeProductPromoPricing } from "@/lib/offers";
+import { formatDate, formatXAF, waLink } from "@/lib/utils";
 import { t, pick } from "@/lib/i18n-pages";
 
 export const dynamic = "force-dynamic";
@@ -59,6 +60,8 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
   const pname = pick(locale, data.product.name, data.product.nameFr);
   const pdesc = pick(locale, data.product.description, data.product.descriptionFr);
   const inStock = data.variants.some((v) => v.stockQty > 0);
+  const promo = computeProductPromoPricing(data.product);
+  const displayPrice = promo.isActive ? promo.effectivePrice : data.product.basePrice;
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "Product",
@@ -68,8 +71,9 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
     brand: { "@type": "Brand", name: "OSSZ Collections" },
     offers: {
       "@type": "Offer",
-      price: data.product.basePrice,
+      price: displayPrice,
       priceCurrency: "XAF",
+      ...(promo.isActive && promo.endsAt ? { priceValidUntil: promo.endsAt.slice(0, 10) } : {}),
       availability: inStock ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
     },
   };
@@ -110,19 +114,46 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
             </Link>
           ) : null}
           <h1 className="display mt-2 text-3xl md:text-4xl">{pname}</h1>
-          <p className="mt-3 text-lg">{formatXAF(data.product.basePrice)}</p>
+          {promo.isActive ? (
+            <div className="mt-3 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="border border-ink bg-ink px-2 py-0.5 text-[0.62rem] font-medium uppercase tracking-[0.14em] text-white">
+                  {promo.discountPercent}% OFF
+                </span>
+                {promo.badge ? (
+                  <span className="border border-accent/40 bg-[#fbf5ef] px-2 py-0.5 text-[0.62rem] font-medium uppercase tracking-[0.14em] text-[#7c4920]">
+                    {promo.badge}
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap items-baseline gap-3">
+                <p className="text-xl font-medium text-ink">{formatXAF(promo.effectivePrice)}</p>
+                <p className="text-sm text-muted line-through">{formatXAF(promo.originalPrice)}</p>
+              </div>
+              <p className="text-xs text-[#7c4920]">
+                {locale === "fr"
+                  ? `Économisez ${formatXAF(promo.savings)}${promo.endsAt ? ` · jusqu'au ${formatDate(promo.endsAt)}` : ""}`
+                  : `You save ${formatXAF(promo.savings)}${promo.endsAt ? ` · ends ${formatDate(promo.endsAt)}` : ""}`}
+              </p>
+            </div>
+          ) : (
+            <p className="mt-3 text-lg">{formatXAF(data.product.basePrice)}</p>
+          )}
           <p className="mt-4 text-sm leading-relaxed text-ink-soft">{pdesc}</p>
 
           <AddToCart
             productId={data.product.id}
-            basePrice={data.product.basePrice}
-            variants={data.variants.map((v) => ({
-              id: v.id,
-              size: v.size,
-              colour: v.colour,
-              stockQty: v.stockQty,
-              price: v.priceOverride ?? data.product.basePrice,
-            }))}
+            basePrice={displayPrice}
+            variants={data.variants.map((v) => {
+              const regular = v.priceOverride ?? data.product.basePrice;
+              return {
+                id: v.id,
+                size: v.size,
+                colour: v.colour,
+                stockQty: v.stockQty,
+                price: promo.isActive ? Math.min(regular, promo.effectivePrice) : regular,
+              };
+            })}
             initiallySaved={saved}
             signedIn={Boolean(user)}
             locale={locale}
@@ -145,7 +176,15 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
             <Detail title={t(locale, "pdp.deliveryReturns")}>{t(locale, "pdp.deliveryReturnsBody")}</Detail>
           </div>
 
-          <div className="mt-6 rounded-sm border border-line bg-accent-soft/40 p-4">
+          <p className="mt-5 text-xs text-ink-soft">
+            <Link href="/offers-rewards" className="text-accent link-underline">
+              {locale === "fr"
+                ? "Voir les offres exclusives, codes promo et avantages fidélité →"
+                : "Explore active offers, coupon codes & loyalty rewards →"}
+            </Link>
+          </p>
+
+          <div className="mt-4 rounded-sm border border-line bg-accent-soft/40 p-4">
             <p className="text-sm text-ink-soft">
               {t(locale, "pdp.askBody")}
             </p>

@@ -685,3 +685,119 @@ ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS contact_message_id int
 ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS message_type text DEFAULT 'general'::text NOT NULL;
 ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS is_archived boolean DEFAULT false NOT NULL;
 ALTER TABLE public.home_blocks ADD COLUMN IF NOT EXISTS slides jsonb DEFAULT '[]'::jsonb NOT NULL;
+
+-- Offers & Rewards safe additive extensions (preserves existing records)
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS promo_price integer;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS promo_badge text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS promo_starts_at timestamp with time zone;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS promo_ends_at timestamp with time zone;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS title text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS description text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS min_subtotal integer DEFAULT 0 NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS category_slug text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS is_public boolean DEFAULT true NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS customer_email text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS first_order_only boolean DEFAULT false NOT NULL;
+ALTER TABLE public.home_blocks ADD COLUMN IF NOT EXISTS starts_at timestamp with time zone;
+ALTER TABLE public.home_blocks ADD COLUMN IF NOT EXISTS expires_at timestamp with time zone;
+CREATE TABLE IF NOT EXISTS public.loyalty_transactions (
+    id serial PRIMARY KEY,
+    user_id integer NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    order_id integer REFERENCES public.orders(id) ON DELETE SET NULL,
+    points integer NOT NULL,
+    type text DEFAULT 'earn'::text NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+CREATE INDEX IF NOT EXISTS loyalty_tx_user_idx ON public.loyalty_transactions USING btree (user_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS loyalty_tx_order_type_idx ON public.loyalty_transactions USING btree (order_id, type);
+
+-- Advanced Discounts & Coupons Engine (safe idempotent extension)
+ALTER TABLE public.carts ADD COLUMN IF NOT EXISTS coupon_codes jsonb DEFAULT '[]'::jsonb NOT NULL;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS shipping_discount integer DEFAULT 0 NOT NULL;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS applied_promotions jsonb DEFAULT '[]'::jsonb NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS name text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS discount_mode text DEFAULT 'percentage'::text NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS discount_value numeric(12, 2);
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS currency text DEFAULT 'XAF'::text NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS is_automatic boolean DEFAULT false NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS status text DEFAULT 'active'::text NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS starts_at timestamp with time zone;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS min_quantity integer DEFAULT 0 NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS max_discount integer;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS per_customer_limit integer DEFAULT 0 NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS is_stackable boolean DEFAULT false NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS priority integer DEFAULT 0 NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS applies_to text DEFAULT 'all'::text NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS eligible_product_ids jsonb DEFAULT '[]'::jsonb NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS eligible_category_ids jsonb DEFAULT '[]'::jsonb NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS eligible_collection_ids jsonb DEFAULT '[]'::jsonb NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS eligible_variant_ids jsonb DEFAULT '[]'::jsonb NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS excluded_product_ids jsonb DEFAULT '[]'::jsonb NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS excluded_category_ids jsonb DEFAULT '[]'::jsonb NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS excluded_collection_ids jsonb DEFAULT '[]'::jsonb NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS eligible_delivery_methods jsonb DEFAULT '[]'::jsonb NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS customer_eligibility text DEFAULT 'all'::text NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS eligible_customer_ids jsonb DEFAULT '[]'::jsonb NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS tiers jsonb DEFAULT '[]'::jsonb NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS created_at timestamp with time zone DEFAULT now() NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS updated_at timestamp with time zone DEFAULT now() NOT NULL;
+CREATE INDEX IF NOT EXISTS coupons_status_idx ON public.coupons USING btree (status, is_active);
+CREATE INDEX IF NOT EXISTS coupons_automatic_idx ON public.coupons USING btree (is_automatic, is_active);
+CREATE TABLE IF NOT EXISTS public.coupon_redemptions (
+    id serial PRIMARY KEY,
+    coupon_id integer NOT NULL REFERENCES public.coupons(id) ON DELETE CASCADE,
+    order_id integer NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
+    order_number text DEFAULT ''::text NOT NULL,
+    user_id integer REFERENCES public.users(id) ON DELETE SET NULL,
+    customer_email text DEFAULT ''::text NOT NULL,
+    customer_phone text DEFAULT ''::text NOT NULL,
+    discount_amount integer DEFAULT 0 NOT NULL,
+    shipping_discount integer DEFAULT 0 NOT NULL,
+    order_subtotal integer DEFAULT 0 NOT NULL,
+    order_total integer DEFAULT 0 NOT NULL,
+    is_automatic boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS coupon_redemptions_coupon_order_idx ON public.coupon_redemptions USING btree (coupon_id, order_id);
+CREATE INDEX IF NOT EXISTS coupon_redemptions_coupon_idx ON public.coupon_redemptions USING btree (coupon_id);
+CREATE INDEX IF NOT EXISTS coupon_redemptions_user_idx ON public.coupon_redemptions USING btree (user_id);
+CREATE INDEX IF NOT EXISTS coupon_redemptions_email_idx ON public.coupon_redemptions USING btree (customer_email);
+CREATE INDEX IF NOT EXISTS coupon_redemptions_phone_idx ON public.coupon_redemptions USING btree (customer_phone);
+
+-- Prompt 3: Checkout integration, redemption lifecycle, promotional media & coupon analytics
+ALTER TABLE public.carts ADD COLUMN IF NOT EXISTS coupon_notice text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS discounted_subtotal integer DEFAULT 0 NOT NULL;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS coupon_id integer REFERENCES public.coupons(id) ON DELETE SET NULL;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS coupon_type text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS redemption_status text DEFAULT 'none'::text NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS campaign_name text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS banner_image_url text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.coupons ADD COLUMN IF NOT EXISTS banner_placements jsonb DEFAULT '[]'::jsonb NOT NULL;
+ALTER TABLE public.coupon_redemptions ADD COLUMN IF NOT EXISTS coupon_code text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.coupon_redemptions ADD COLUMN IF NOT EXISTS coupon_name text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.coupon_redemptions ADD COLUMN IF NOT EXISTS coupon_type text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.coupon_redemptions ADD COLUMN IF NOT EXISTS campaign_name text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.coupon_redemptions ADD COLUMN IF NOT EXISTS status text DEFAULT 'reserved'::text NOT NULL;
+ALTER TABLE public.coupon_redemptions ADD COLUMN IF NOT EXISTS reserved_at timestamp with time zone DEFAULT now() NOT NULL;
+ALTER TABLE public.coupon_redemptions ADD COLUMN IF NOT EXISTS redeemed_at timestamp with time zone;
+ALTER TABLE public.coupon_redemptions ADD COLUMN IF NOT EXISTS released_at timestamp with time zone;
+ALTER TABLE public.coupon_redemptions ADD COLUMN IF NOT EXISTS release_reason text DEFAULT ''::text NOT NULL;
+ALTER TABLE public.coupon_redemptions ADD COLUMN IF NOT EXISTS identity_conflict boolean DEFAULT false NOT NULL;
+CREATE INDEX IF NOT EXISTS coupon_redemptions_status_idx ON public.coupon_redemptions USING btree (coupon_id, status);
+CREATE TABLE IF NOT EXISTS public.coupon_attempts (
+    id serial PRIMARY KEY,
+    coupon_id integer REFERENCES public.coupons(id) ON DELETE SET NULL,
+    attempted_code text DEFAULT ''::text NOT NULL,
+    outcome text DEFAULT 'failed'::text NOT NULL,
+    reason_code text DEFAULT ''::text NOT NULL,
+    reason_message text DEFAULT ''::text NOT NULL,
+    user_id integer REFERENCES public.users(id) ON DELETE SET NULL,
+    session_id text DEFAULT ''::text NOT NULL,
+    customer_email text DEFAULT ''::text NOT NULL,
+    customer_phone text DEFAULT ''::text NOT NULL,
+    cart_subtotal integer DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+CREATE INDEX IF NOT EXISTS coupon_attempts_coupon_idx ON public.coupon_attempts USING btree (coupon_id, created_at);
+CREATE INDEX IF NOT EXISTS coupon_attempts_outcome_idx ON public.coupon_attempts USING btree (outcome, created_at);

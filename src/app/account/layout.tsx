@@ -9,6 +9,7 @@ export const dynamic = "force-dynamic";
 const LINKS = [
   ["/account", "Overview"],
   ["/account/orders", "Orders & tracking"],
+  ["/account/rewards", "Rewards & loyalty"],
   ["/account/addresses", "Saved addresses"],
   ["/account/wishlist", "Wishlist"],
   ["/account/appointments", "Appointments"],

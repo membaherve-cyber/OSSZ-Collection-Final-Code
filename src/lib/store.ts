@@ -16,6 +16,17 @@ import {
   settings,
 } from "@/db/schema";
 import { getCurrentUser, getGuestId, peekGuestId } from "@/lib/auth";
+import { computeProductPromoPricing } from "@/lib/offers";
+import { evaluateCartDiscounts } from "@/lib/discounts";
+import {
+  calculateFixedAmount,
+  calculatePercentageAmount,
+  computeCouponLifecycleStatus,
+  normalizeCouponCode,
+  parseCodeList,
+  parseDiscountNumber,
+  type DiscountEvaluationResult,
+} from "@/lib/discount-types";
 import { pick, type Locale } from "@/lib/i18n";
 
 export type VariantRow = typeof productVariants.$inferSelect;
@@ -270,11 +281,15 @@ export type CartLine = {
   itemId: number;
   variantId: number;
   productId: number;
+  categoryId: number | null;
+  collectionId: number | null;
+  categorySlug: string | null;
   name: string;
   slug: string;
   size: string;
   colour: string;
   unitPrice: number;
+  originalUnitPrice: number;
   quantity: number;
   stockQty: number;
   image: string;
@@ -286,7 +301,33 @@ export type CartView = {
   subtotal: number;
   itemCount: number;
   couponCode: string | null;
+  couponCodes: string[];
+  couponNotice: string;
   discount: number;
+  pricing: DiscountEvaluationResult;
+};
+
+const EMPTY_PRICING: DiscountEvaluationResult = {
+  subtotal: 0,
+  discountedSubtotal: 0,
+  totalQuantity: 0,
+  eligibleSubtotal: 0,
+  productDiscount: 0,
+  automaticDiscount: 0,
+  manualDiscount: 0,
+  baseDeliveryFee: 0,
+  shippingDiscount: 0,
+  deliveryFee: 0,
+  freeDeliveryReason: null,
+  total: 0,
+  appliedPromotions: [],
+  appliedCodes: [],
+  rejectedCodes: [],
+  skippedPromotions: [],
+  pendingVerificationCodes: [],
+  pendingVerificationNote: null,
+  identityConflict: false,
+  automaticHint: null,
 };
 
 async function findCartId(create: boolean): Promise<number | null> {
@@ -316,19 +357,34 @@ export async function getOrCreateCartId(): Promise<number> {
 export const getCart = cache(async (): Promise<CartView> => {
   const cartId = await findCartId(false);
   if (!cartId) {
-    return { id: null, lines: [], subtotal: 0, itemCount: 0, couponCode: null, discount: 0 };
+    return {
+      id: null,
+      lines: [],
+      subtotal: 0,
+      itemCount: 0,
+      couponCode: null,
+      couponCodes: [],
+      couponNotice: "",
+      discount: 0,
+      pricing: EMPTY_PRICING,
+    };
   }
-  const cartRow = (await db.select().from(carts).where(eq(carts.id, cartId)).limit(1))[0];
+  const [cartRow, user] = await Promise.all([
+    db.select().from(carts).where(eq(carts.id, cartId)).limit(1).then((r) => r[0]),
+    getCurrentUser(),
+  ]);
   const rows = await db
     .select({
       itemId: cartItems.id,
       quantity: cartItems.quantity,
       variant: productVariants,
       product: products,
+      categorySlug: categories.slug,
     })
     .from(cartItems)
     .innerJoin(productVariants, eq(cartItems.variantId, productVariants.id))
     .innerJoin(products, eq(productVariants.productId, products.id))
+    .leftJoin(categories, eq(products.categoryId, categories.id))
     .where(eq(cartItems.cartId, cartId))
     .orderBy(asc(cartItems.id));
 
@@ -341,23 +397,46 @@ export const getCart = cache(async (): Promise<CartView> => {
         .orderBy(asc(productImages.sortOrder))
     : [];
 
-  const lines: CartLine[] = rows.map((r) => ({
-    itemId: r.itemId,
-    variantId: r.variant.id,
-    productId: r.product.id,
-    name: r.product.name,
-    slug: r.product.slug,
-    size: r.variant.size,
-    colour: r.variant.colour,
-    unitPrice: r.variant.priceOverride ?? r.product.basePrice,
-    quantity: r.quantity,
-    stockQty: r.variant.stockQty,
-    image: images.find((i) => i.productId === r.product.id)?.url ?? "",
-  }));
+  const now = new Date();
+  const lines: CartLine[] = rows.map((r) => {
+    const regularUnit = r.variant.priceOverride ?? r.product.basePrice;
+    const promo = computeProductPromoPricing(r.product, now);
+    const effectiveUnit = promo.isActive ? Math.min(regularUnit, promo.effectivePrice) : regularUnit;
+    return {
+      itemId: r.itemId,
+      variantId: r.variant.id,
+      productId: r.product.id,
+      categoryId: r.product.categoryId ?? null,
+      collectionId: r.product.collectionId ?? null,
+      categorySlug: r.categorySlug ?? null,
+      name: r.product.name,
+      slug: r.product.slug,
+      size: r.variant.size,
+      colour: r.variant.colour,
+      unitPrice: effectiveUnit,
+      originalUnitPrice: regularUnit,
+      quantity: r.quantity,
+      stockQty: r.variant.stockQty,
+      image: images.find((i) => i.productId === r.product.id)?.url ?? "",
+    };
+  });
 
   const subtotal = lines.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0);
-  const couponCode = cartRow?.couponCode ?? null;
-  const discount = couponCode ? await computeDiscount(couponCode, subtotal) : 0;
+  const couponCodes = parseCodeList(cartRow?.couponCode, cartRow?.couponCodes);
+  const couponCode = couponCodes[0] ?? null;
+
+  const pricing =
+    lines.length > 0
+      ? await evaluateCartDiscounts({
+          lines,
+          couponCodes,
+          customer: user
+            ? { userId: user.id, email: user.email, phone: user.phone }
+            : undefined,
+          mode: "cart_preview",
+          now,
+        })
+      : EMPTY_PRICING;
 
   return {
     id: cartId,
@@ -365,23 +444,45 @@ export const getCart = cache(async (): Promise<CartView> => {
     subtotal,
     itemCount: lines.reduce((sum, l) => sum + l.quantity, 0),
     couponCode,
-    discount,
+    couponCodes,
+    couponNotice: cartRow?.couponNotice ?? "",
+    discount: pricing.productDiscount,
+    pricing,
   };
 });
 
 export async function computeDiscount(code: string, subtotal: number): Promise<number> {
-  const rows = await db.select().from(coupons).where(eq(coupons.code, code.toUpperCase())).limit(1);
+  const clean = normalizeCouponCode(code);
+  if (!clean || subtotal <= 0) return 0;
+  const rows = await db.select().from(coupons).where(eq(coupons.code, clean)).limit(1);
   const coupon = rows[0];
-  if (!coupon || !coupon.isActive) return 0;
-  if (coupon.expiresAt && new Date(coupon.expiresAt) < new Date()) return 0;
+  if (!coupon) return 0;
+  if (computeCouponLifecycleStatus(coupon) !== "active") return 0;
   if (coupon.usageLimit > 0 && coupon.timesUsed >= coupon.usageLimit) return 0;
-  if (coupon.type === "percentage") return Math.round((subtotal * coupon.value) / 100);
-  if (coupon.type === "fixed") return Math.min(coupon.value, subtotal);
+  if (coupon.minSubtotal > 0 && subtotal < coupon.minSubtotal) return 0;
+  const numVal = parseDiscountNumber(coupon.discountValue, coupon.value);
+  const cap = coupon.maxDiscount !== null && coupon.maxDiscount > 0 ? coupon.maxDiscount : null;
+  if (
+    coupon.type === "percentage" ||
+    (coupon.type === "first_order" && coupon.discountMode === "percentage")
+  ) {
+    const amt = calculatePercentageAmount(subtotal, numVal);
+    return cap !== null ? Math.min(amt, cap) : amt;
+  }
+  if (
+    coupon.type === "fixed" ||
+    (coupon.type === "first_order" && coupon.discountMode === "fixed")
+  ) {
+    const amt = calculateFixedAmount(subtotal, numVal);
+    return cap !== null ? Math.min(amt, cap) : amt;
+  }
   return 0; // free_delivery is applied against the delivery fee
 }
 
 export async function getCoupon(code: string) {
-  const rows = await db.select().from(coupons).where(eq(coupons.code, code.toUpperCase())).limit(1);
+  const clean = normalizeCouponCode(code);
+  if (!clean) return null;
+  const rows = await db.select().from(coupons).where(eq(coupons.code, clean)).limit(1);
   return rows[0] ?? null;
 }
 

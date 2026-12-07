@@ -38,6 +38,7 @@ export default async function HomepageBuilder() {
               <option value="hero">Hero (full-width top banner)</option>
               <option value="banner">Split banner</option>
               <option value="quote">Small invitation card</option>
+              <option value="announcement">Campaign / Announcement (Offers &amp; Rewards)</option>
             </select>
           </div>
           <div>
@@ -83,7 +84,15 @@ export default async function HomepageBuilder() {
             <label className="label" htmlFor="ctaHref">Button link</label>
             <input id="ctaHref" name="ctaHref" defaultValue="/shop" className="field" />
           </div>
-          <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="isPublished" defaultChecked /> Show on the homepage</label>
+          <div>
+            <label className="label" htmlFor="startsAt">Start date (optional)</label>
+            <input id="startsAt" name="startsAt" type="datetime-local" className="field" />
+          </div>
+          <div>
+            <label className="label" htmlFor="expiresAt">End date / auto-expire (optional)</label>
+            <input id="expiresAt" name="expiresAt" type="datetime-local" className="field" />
+          </div>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="isPublished" defaultChecked /> Published (live within schedule)</label>
         </ActionForm>
       </details>
 
@@ -152,7 +161,27 @@ export default async function HomepageBuilder() {
                 <label className="label" htmlFor={`ch${block.id}`}>Button link</label>
                 <input id={`ch${block.id}`} name="ctaHref" defaultValue={block.ctaHref} className="field" />
               </div>
-              <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="isPublished" defaultChecked={block.isPublished} /> Show on the homepage</label>
+              <div>
+                <label className="label" htmlFor={`sa${block.id}`}>Start date (optional)</label>
+                <input
+                  id={`sa${block.id}`}
+                  name="startsAt"
+                  type="datetime-local"
+                  defaultValue={block.startsAt ? new Date(block.startsAt).toISOString().slice(0, 16) : ""}
+                  className="field"
+                />
+              </div>
+              <div>
+                <label className="label" htmlFor={`ea${block.id}`}>End date (optional)</label>
+                <input
+                  id={`ea${block.id}`}
+                  name="expiresAt"
+                  type="datetime-local"
+                  defaultValue={block.expiresAt ? new Date(block.expiresAt).toISOString().slice(0, 16) : ""}
+                  className="field"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="isPublished" defaultChecked={block.isPublished} /> Published (live within schedule)</label>
             </ActionForm>
             <form action={deleteHomeBlockAction} className="mt-3">
               <input type="hidden" name="id" value={block.id} />

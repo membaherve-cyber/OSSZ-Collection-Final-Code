@@ -4,6 +4,7 @@ import { eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   collections,
+  coupons,
   homeBlocks,
   imagekitAssets,
   journalPosts,
@@ -32,6 +33,7 @@ export const ALLOWED_IMAGEKIT_FOLDERS = [
   "collections",
   "journal",
   "homepage-blocks",
+  "promotions",
 ] as const;
 
 export type ImageKitFolder = (typeof ALLOWED_IMAGEKIT_FOLDERS)[number];
@@ -191,8 +193,8 @@ export async function isMediaUrlStillReferenced(url: string): Promise<boolean> {
     return true;
   }
 
-  // Also check optional video_url columns and home_blocks.slides JSONB array
-  const [colVid, jpVid, hbVid, hbSlides] = await Promise.all([
+  // Also check optional video_url columns, home_blocks.slides JSONB array, and coupons.bannerImageUrl
+  const [colVid, jpVid, hbVid, hbSlides, couponBanner] = await Promise.all([
     db.select({ id: collections.id }).from(collections).where(eq(collections.videoUrl, target)).limit(1),
     db.select({ id: journalPosts.id }).from(journalPosts).where(eq(journalPosts.videoUrl, target)).limit(1),
     db.select({ id: homeBlocks.id }).from(homeBlocks).where(eq(homeBlocks.videoUrl, target)).limit(1),
@@ -201,9 +203,16 @@ export async function isMediaUrlStillReferenced(url: string): Promise<boolean> {
       .from(homeBlocks)
       .where(sql`${homeBlocks.slides} @> ${JSON.stringify([target])}::jsonb`)
       .limit(1),
+    db.select({ id: coupons.id }).from(coupons).where(eq(coupons.bannerImageUrl, target)).limit(1),
   ]);
 
-  return colVid.length > 0 || jpVid.length > 0 || hbVid.length > 0 || hbSlides.length > 0;
+  return (
+    colVid.length > 0 ||
+    jpVid.length > 0 ||
+    hbVid.length > 0 ||
+    hbSlides.length > 0 ||
+    couponBanner.length > 0
+  );
 }
 
 /**

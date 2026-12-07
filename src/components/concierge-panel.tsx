@@ -100,12 +100,16 @@ export function ConciergePanel({
   greeting,
   whatsappUrl,
   whatsappNumber,
+  initialPrompt,
+  onConsumePrompt,
   onClose,
 }: {
   locale: string;
   greeting: string;
   whatsappUrl: string;
   whatsappNumber: string;
+  initialPrompt?: string | null;
+  onConsumePrompt?: () => void;
   onClose: () => void;
 }) {
   const fr = locale === "fr";
@@ -123,6 +127,13 @@ export function ConciergePanel({
       behavior: "smooth",
     });
   }, [messages]);
+
+  useEffect(() => {
+    if (!initialPrompt || pending) return;
+    const promptToSend = initialPrompt;
+    onConsumePrompt?.();
+    void send(promptToSend);
+  }, [initialPrompt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function send(text: string) {
     const clean = text.trim();

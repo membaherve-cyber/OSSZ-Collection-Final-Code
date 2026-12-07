@@ -30,6 +30,23 @@ export default async function AccountOverview() {
         <Stat label="Wishlist" value={String(wish.length)} />
       </div>
 
+      <div className="card mt-6 flex flex-wrap items-center justify-between gap-4 bg-accent-soft/40 px-5 py-4">
+        <div>
+          <p className="eyebrow">Offers &amp; Rewards</p>
+          <p className="mt-1 text-sm text-ink-soft">
+            View your loyalty points, eligible coupon codes, and current promotions.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-3">
+          <Link href="/account/rewards" className="btn btn-primary btn-sm">
+            My rewards
+          </Link>
+          <Link href="/offers-rewards" className="btn btn-secondary btn-sm">
+            Offers &amp; Rewards
+          </Link>
+        </div>
+      </div>
+
       <section className="mt-10">
         <div className="flex items-center justify-between">
           <h2 className="display text-2xl">Latest orders</h2>

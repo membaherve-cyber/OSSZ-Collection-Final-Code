@@ -85,11 +85,55 @@ export default async function PackingSlip({ params }: { params: Promise<{ id: st
 
       <dl className="mt-5 ml-auto max-w-xs space-y-1 text-sm">
         <div className="flex justify-between text-ink-soft"><dt>Subtotal</dt><dd>{formatXAF(order.subtotal)}</dd></div>
-        {order.discount > 0 ? (
-          <div className="flex justify-between text-ink-soft"><dt>Discount</dt><dd>− {formatXAF(order.discount)}</dd></div>
+        {Array.isArray(order.appliedPromotions) && order.appliedPromotions.some((p) => p.discountAmount > 0) ? (
+          order.appliedPromotions
+            .filter((p) => p.discountAmount > 0)
+            .map((promo) => (
+              <div key={promo.couponId} className="flex justify-between text-ink-soft">
+                <dt>{promo.label}</dt>
+                <dd>− {formatXAF(promo.discountAmount)}</dd>
+              </div>
+            ))
+        ) : order.discount > 0 ? (
+          <div className="flex justify-between text-ink-soft">
+            <dt>Discount{order.couponCode ? ` (${order.couponCode})` : ""}</dt>
+            <dd>− {formatXAF(order.discount)}</dd>
+          </div>
         ) : null}
-        <div className="flex justify-between text-ink-soft"><dt>Delivery</dt><dd>{formatXAF(order.deliveryFee)}</dd></div>
+        {order.discount > 0 ? (
+          <div className="flex justify-between text-xs text-muted">
+            <dt>Discounted subtotal</dt>
+            <dd>
+              {formatXAF(
+                order.discountedSubtotal > 0
+                  ? order.discountedSubtotal
+                  : Math.max(0, order.subtotal - order.discount),
+              )}
+            </dd>
+          </div>
+        ) : null}
+        <div className="flex justify-between text-ink-soft">
+          <dt>Delivery</dt>
+          <dd>
+            {order.shippingDiscount > 0
+              ? `${order.deliveryFee === 0 ? "Waived" : formatXAF(order.deliveryFee)} (saved ${formatXAF(order.shippingDiscount)})`
+              : formatXAF(order.deliveryFee)}
+          </dd>
+        </div>
         <div className="flex justify-between border-t border-line pt-2 text-base"><dt>Total</dt><dd>{formatXAF(order.total)}</dd></div>
+        {order.couponCode ? (
+          <div className="flex justify-between pt-1 text-[0.68rem] text-muted">
+            <dt>
+              Promo {order.couponType ? `(${order.couponType.replace(/_/g, " ")})` : ""}
+            </dt>
+            <dd className="font-mono">
+              {order.couponCode}
+              {order.redemptionStatus && order.redemptionStatus !== "none"
+                ? ` · ${order.redemptionStatus}`
+                : ""}
+            </dd>
+          </div>
+        ) : null}
       </dl>
 
       <div className="mt-10 grid grid-cols-2 gap-8 text-xs text-muted">

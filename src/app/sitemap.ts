@@ -13,7 +13,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     db.select({ slug: journalPosts.slug }).from(journalPosts).where(eq(journalPosts.status, "published")),
   ]);
 
-  const staticPaths = ["", "/shop", "/collections", "/lookbook", "/about", "/journal", "/appointments", "/faq", "/contact", "/search"];
+  const staticPaths = ["", "/shop", "/collections", "/offers-rewards", "/lookbook", "/about", "/journal", "/appointments", "/faq", "/contact", "/search"];
 
   return [
     ...staticPaths.map((path) => ({ url: `${base}${path}`, lastModified: new Date() })),

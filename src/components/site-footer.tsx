@@ -43,6 +43,7 @@ export async function SiteFooter() {
           <ul className="mt-4 space-y-2 text-sm text-ink-soft">
             <li><Link className="link-underline" href="/shop">{t(locale, "footer.allPieces")}</Link></li>
             <li><Link className="link-underline" href="/collections">{t(locale, "nav.collections")}</Link></li>
+            <li><Link className="link-underline" href="/offers-rewards">{locale === "fr" ? "Offres & Fidélité" : "Offers & Rewards"}</Link></li>
             <li><Link className="link-underline" href="/lookbook">{t(locale, "nav.lookbook")}</Link></li>
             <li><Link className="link-underline" href="/appointments">{t(locale, "home.bookCta")}</Link></li>
           </ul>

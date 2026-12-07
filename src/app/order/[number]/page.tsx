@@ -100,10 +100,50 @@ export default async function OrderConfirmationPage({
 
         <dl className="mt-6 space-y-2 text-sm text-ink-soft">
           <div className="flex justify-between"><dt>Subtotal</dt><dd>{formatXAF(order.subtotal)}</dd></div>
-          {order.discount > 0 ? (
-            <div className="flex justify-between"><dt>Discount</dt><dd>− {formatXAF(order.discount)}</dd></div>
+          {Array.isArray(order.appliedPromotions) && order.appliedPromotions.some((p) => p.discountAmount > 0) ? (
+            order.appliedPromotions
+              .filter((p) => p.discountAmount > 0)
+              .map((promo) => (
+                <div key={promo.couponId} className="flex justify-between text-emerald-800">
+                  <dt>Discount ({promo.label})</dt>
+                  <dd>− {formatXAF(promo.discountAmount)}</dd>
+                </div>
+              ))
+          ) : order.discount > 0 ? (
+            <div className="flex justify-between text-emerald-800">
+              <dt>Discount{order.couponCode ? ` (${order.couponCode})` : ""}</dt>
+              <dd>− {formatXAF(order.discount)}</dd>
+            </div>
           ) : null}
-          <div className="flex justify-between"><dt>Delivery — {DELIVERY_LABELS[order.deliveryMethod]}</dt><dd>{order.deliveryFee === 0 ? "Complimentary" : formatXAF(order.deliveryFee)}</dd></div>
+          {order.discount > 0 ? (
+            <div className="flex justify-between text-xs text-muted">
+              <dt>Discounted subtotal</dt>
+              <dd>
+                {formatXAF(
+                  order.discountedSubtotal > 0
+                    ? order.discountedSubtotal
+                    : Math.max(0, order.subtotal - order.discount),
+                )}
+              </dd>
+            </div>
+          ) : null}
+          <div className="flex justify-between">
+            <dt>Delivery — {DELIVERY_LABELS[order.deliveryMethod]}</dt>
+            <dd>
+              {order.shippingDiscount > 0 ? (
+                <span className="text-emerald-800">
+                  <span className="mr-1.5 text-xs text-muted line-through">
+                    {formatXAF(order.deliveryFee + order.shippingDiscount)}
+                  </span>
+                  {order.deliveryFee === 0 ? "Complimentary" : formatXAF(order.deliveryFee)}
+                </span>
+              ) : order.deliveryFee === 0 ? (
+                "Complimentary"
+              ) : (
+                formatXAF(order.deliveryFee)
+              )}
+            </dd>
+          </div>
           <div className="flex justify-between"><dt>Payment</dt><dd>{PAYMENT_LABELS[order.paymentMethod]}</dd></div>
           <div className="mt-2 flex justify-between border-t border-line pt-3 text-base text-ink"><dt>Total</dt><dd>{formatXAF(order.total)}</dd></div>
         </dl>

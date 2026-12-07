@@ -11,7 +11,8 @@ export type UploadFolder =
   | "lookbook"
   | "collections"
   | "journal"
-  | "homepage-blocks";
+  | "homepage-blocks"
+  | "promotions";
 
 export type UploadedMediaPayload = {
   ok: true;

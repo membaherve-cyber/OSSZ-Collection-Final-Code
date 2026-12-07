@@ -11,8 +11,15 @@ import {
   collections,
   categories,
 } from "@/db/schema";
+import type { SessionUser } from "@/lib/auth";
+import {
+  getCustomerLoyaltySummary,
+  listPromotionalProducts,
+  listVisibleCoupons,
+  parseLoyaltyConfig,
+} from "@/lib/offers";
 import { getSettings, listDeliveryZones, listFaqs, listProducts } from "@/lib/store";
-import { formatDateTime, formatXAF, makeReference, STATUS_LABELS, waLink } from "@/lib/utils";
+import { formatDate, formatDateTime, formatXAF, makeReference, STATUS_LABELS, waLink } from "@/lib/utils";
 
 export type ToolResult = { text: string; data?: unknown };
 
@@ -1405,6 +1412,7 @@ export async function fallbackReply(
   message: string,
   state: ConversationState,
   sessionId: string,
+  user: SessionUser | null = null,
 ): Promise<{ reply: string; escalated: boolean }> {
   const text = message.toLowerCase();
   const settings = await cachedSettings();
@@ -1454,6 +1462,185 @@ export async function fallbackReply(
       ? "Ce fut un plaisir de vous aider. Au plaisir de vous revoir chez OSSZ Collections."
       : "It has been a pleasure to assist you. I hope to see you again at OSSZ Collections.";
     return { reply: tail, escalated: false };
+  }
+
+  // --- Promotions, coupons & loyalty rewards (strictly live Backoffice data) ---
+  const asksCoupons =
+    /\b(coupon|coupons|promo ?code|voucher|vouchers|code promo|codes promo|discount code|free delivery code|free shipping code|welcome10|osszfree)\b/i.test(
+      text,
+    );
+  const asksLoyalty =
+    /\b(loyalty|reward|rewards|points|tier|tiers|member benefit|benefits|redeem|redemption|fidélité|fidelite|récompense|recompense|récompenses|recompenses|avantages membres|cumuler|échanger)\b/i.test(
+      text,
+    );
+  const asksPromos =
+    /\b(promo|promotion|promotions|discount|discounts|discounted|sale|sales|deal|deals|offer|offers|on sale|special price|flash sale|best offer|solde|soldes|remise|remises|réduction|reduction|offre|offres|en promotion)\b/i.test(
+      text,
+    );
+
+  if (asksCoupons || asksLoyalty || asksPromos) {
+    const freshSettings = await getSettings();
+    const loyaltyConfig = parseLoyaltyConfig(freshSettings);
+    const [promos, visibleCoupons, memberSummary] = await Promise.all([
+      asksPromos || (!asksCoupons && !asksLoyalty)
+        ? listPromotionalProducts(locale)
+        : Promise.resolve([]),
+      asksCoupons || asksPromos
+        ? listVisibleCoupons({ user, locale })
+        : Promise.resolve([]),
+      asksLoyalty && user
+        ? getCustomerLoyaltySummary(user, loyaltyConfig)
+        : Promise.resolve(null),
+    ]);
+
+    const sections: string[] = [];
+
+    if (asksPromos) {
+      if (promos.length > 0) {
+        const heading = french
+          ? `Voici nos pièces actuellement en promotion (${promos.length} disponible${promos.length > 1 ? "s" : ""}) :`
+          : `Here are the pieces currently on promotion (${promos.length} active):`;
+        const cards = promos.slice(0, 4).map((p) => {
+          const until = p.promoEndsAt
+            ? french
+              ? ` · jusqu'au ${formatDate(p.promoEndsAt)}`
+              : ` · ends ${formatDate(p.promoEndsAt)}`
+            : "";
+          const reason = french
+            ? `${p.discountPercent}% de réduction (au lieu de ${formatXAF(p.originalPrice)}, économisez ${formatXAF(p.savings)})${until}`
+            : `${p.discountPercent}% OFF (was ${formatXAF(p.originalPrice)}, save ${formatXAF(p.savings)})${until}`;
+          return [
+            `CARD_START:${p.slug}`,
+            `name:${p.name}`,
+            `price:${p.promoPrice}`,
+            `inStock:${p.inStock ? "yes" : "no"}`,
+            `reason:${reason}`,
+            `image:${p.image}`,
+            `CARD_END`,
+          ].join("\n");
+        });
+        sections.push(`${heading}\n${cards.join("\n")}`);
+      } else {
+        sections.push(
+          french
+            ? "Aucune pièce n'affiche de prix promotionnel barré en ce moment. Toutes les nouvelles offres s'affichent automatiquement sur /offers-rewards."
+            : "There are no individual pieces with active promotional markdowns right now. Any newly published offers appear automatically on /offers-rewards.",
+        );
+      }
+    }
+
+    if (asksCoupons || (asksPromos && visibleCoupons.length > 0)) {
+      if (visibleCoupons.length > 0) {
+        const lines = visibleCoupons.map((c) => {
+          const expiry = c.expiresAt
+            ? french
+              ? ` · expire le ${formatDate(c.expiresAt)}`
+              : ` · expires ${formatDate(c.expiresAt)}`
+            : "";
+          const min = c.minSubtotal > 0
+            ? french
+              ? ` · min. ${formatXAF(c.minSubtotal)}`
+              : ` · min. ${formatXAF(c.minSubtotal)}`
+            : "";
+          const cat = c.categoryName
+            ? french
+              ? ` · catégorie : ${c.categoryName}`
+              : ` · category: ${c.categoryName}`
+            : "";
+          const personal = c.isPersonalReward
+            ? french
+              ? " [réservé à votre compte]"
+              : " [exclusive to your account]"
+            : "";
+          return `• ${c.code} — ${c.valueHeadline}${min}${cat}${expiry}${personal}`;
+        });
+        sections.push(
+          (french
+            ? "Codes promo actuellement actifs :\n"
+            : "Currently active coupon codes:\n") +
+            lines.join("\n") +
+            (french
+              ? "\nAppliquez un code dans votre panier (/cart) ou consultez /offers-rewards."
+              : "\nApply any eligible code in your cart (/cart) or browse /offers-rewards."),
+        );
+      } else if (asksCoupons) {
+        sections.push(
+          french
+            ? "Aucun code promo public n'est actif pour le moment. Revenez bientôt sur /offers-rewards."
+            : "There are no active public coupon codes available right now. Please check back on /offers-rewards.",
+        );
+      }
+    }
+
+    if (asksLoyalty) {
+      if (loyaltyConfig.enabled) {
+        const ruleParts: string[] = [];
+        if (loyaltyConfig.pointsPerUnit > 0 && loyaltyConfig.spendUnitXaf > 0) {
+          ruleParts.push(
+            french
+              ? `Gain : ${loyaltyConfig.pointsPerUnit} point(s) par tranche de ${formatXAF(loyaltyConfig.spendUnitXaf)} dépensés (crédités à la commande ${loyaltyConfig.awardOn}).`
+              : `Earning: ${loyaltyConfig.pointsPerUnit} point(s) per ${formatXAF(loyaltyConfig.spendUnitXaf)} spent (awarded when an order is ${loyaltyConfig.awardOn}).`,
+          );
+        }
+        if (loyaltyConfig.pointValueXaf > 0) {
+          ruleParts.push(
+            french
+              ? `Valeur : 1 point = ${formatXAF(loyaltyConfig.pointValueXaf)}.`
+              : `Redemption value: 1 point = ${formatXAF(loyaltyConfig.pointValueXaf)}.`,
+          );
+        }
+        if (loyaltyConfig.minRedeemPoints > 0) {
+          ruleParts.push(
+            french
+              ? `Seuil minimum d'échange : ${loyaltyConfig.minRedeemPoints} points.`
+              : `Minimum redemption threshold: ${loyaltyConfig.minRedeemPoints} points.`,
+          );
+        }
+        if (loyaltyConfig.activeBenefits.length > 0) {
+          ruleParts.push(
+            (french ? "Avantages activés : " : "Active member benefits: ") +
+              loyaltyConfig.activeBenefits.map((b) => b.title).join(", ") +
+              ".",
+          );
+        }
+        if (memberSummary) {
+          ruleParts.push(
+            french
+              ? `Votre solde actuel : ${memberSummary.availablePoints} points${memberSummary.currentTier ? ` · statut ${memberSummary.currentTier.name}` : ""}. Consultez /account/rewards.`
+              : `Your current balance: ${memberSummary.availablePoints} points${memberSummary.currentTier ? ` · ${memberSummary.currentTier.name} status` : ""}. Visit /account/rewards for details.`,
+          );
+        } else {
+          ruleParts.push(
+            french
+              ? "Connectez-vous (/login) ou créez un compte (/register) pour suivre votre solde personnel."
+              : "Sign in (/login) or create an account (/register) to view your personal points balance.",
+          );
+        }
+        sections.push(
+          (french
+            ? `Programme de fidélité ${loyaltyConfig.programName} :\n`
+            : `${loyaltyConfig.programName} loyalty program:\n`) + ruleParts.join("\n"),
+        );
+      } else {
+        const balanceLine =
+          memberSummary && memberSummary.availablePoints > 0
+            ? french
+              ? `\nVotre solde enregistré est de ${memberSummary.availablePoints} points (/account/rewards).`
+              : `\nYour recorded balance is ${memberSummary.availablePoints} points (/account/rewards).`
+            : "";
+        sections.push(
+          (french
+            ? "Les règles détaillées de points et d'échange du programme de fidélité OSSZ ne sont pas encore activées dans le back-office. Découvrez le fonctionnement en 4 étapes sur /offers-rewards ou créez votre compte sur /register."
+            : "Detailed earning ratios and redemption rules for the OSSZ loyalty program have not been activated in the Backoffice yet. You can view the overview on /offers-rewards or create an account at /register.") +
+            balanceLine,
+        );
+      }
+    }
+
+    return {
+      reply: sections.join("\n\n"),
+      escalated: false,
+    };
   }
 
   // --- Appointment cancel ---
@@ -2176,12 +2363,78 @@ export async function runTool(name: string, input: Record<string, unknown>): Pro
   }
 }
 
-export async function buildSystemPrompt(locale: string = "en"): Promise<string> {
-  const settings = await cachedSettings();
+export async function buildSystemPrompt(
+  locale: string = "en",
+  user: SessionUser | null = null,
+): Promise<string> {
+  const settings = await getSettings();
+  const loc = locale === "fr" ? "fr" : "en";
+  const loyalty = parseLoyaltyConfig(settings);
+  const [promos, visibleCoupons, memberSummary] = await Promise.all([
+    listPromotionalProducts(loc).catch(() => []),
+    listVisibleCoupons({ user, locale: loc }).catch(() => []),
+    user ? getCustomerLoyaltySummary(user, loyalty).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  const offersContextLines: string[] = [];
+  if (promos.length > 0) {
+    offersContextLines.push(
+      `Active promotional products (${promos.length}): ` +
+        promos
+          .slice(0, 8)
+          .map(
+            (p) =>
+              `${p.name} (/product/${p.slug}): ${formatXAF(p.promoPrice)} (was ${formatXAF(p.originalPrice)}, ${p.discountPercent}% OFF, ${p.inStock ? "in stock" : "sold out"}${p.promoEndsAt ? `, ends ${formatDate(p.promoEndsAt)}` : ""})`,
+          )
+          .join("; "),
+    );
+  } else {
+    offersContextLines.push("Active promotional product markdowns: NONE currently active.");
+  }
+
+  if (visibleCoupons.length > 0) {
+    offersContextLines.push(
+      `Active eligible coupons: ` +
+        visibleCoupons
+          .map(
+            (c) =>
+              `${c.code} (${c.valueHeadline}${c.minSubtotal > 0 ? `, min ${formatXAF(c.minSubtotal)}` : ""}${c.categorySlug ? `, category: ${c.categorySlug}` : ""}${c.firstOrderOnly ? ", first order only" : ""}${c.expiresAt ? `, expires ${formatDate(c.expiresAt)}` : ""})`,
+          )
+          .join("; "),
+    );
+  } else {
+    offersContextLines.push("Active public coupons: NONE currently active.");
+  }
+
+  if (loyalty.enabled) {
+    offersContextLines.push(
+      `Loyalty program (${loyalty.programName}): ACTIVE.` +
+        (loyalty.pointsPerUnit > 0 && loyalty.spendUnitXaf > 0
+          ? ` Earn ${loyalty.pointsPerUnit} pt per ${formatXAF(loyalty.spendUnitXaf)} (awarded when order is ${loyalty.awardOn}).`
+          : "") +
+        (loyalty.pointValueXaf > 0 ? ` 1 pt = ${formatXAF(loyalty.pointValueXaf)}.` : "") +
+        (loyalty.minRedeemPoints > 0 ? ` Min redeem: ${loyalty.minRedeemPoints} pts.` : "") +
+        (loyalty.activeBenefits.length > 0
+          ? ` Active benefits: ${loyalty.activeBenefits.map((b) => b.title).join(", ")}.`
+          : ""),
+    );
+  } else {
+    offersContextLines.push(
+      "Loyalty program rules: NOT YET ACTIVATED in Backoffice (do not invent point ratios, cash values, or redemption thresholds).",
+    );
+  }
+  if (memberSummary) {
+    offersContextLines.push(
+      `Signed-in customer's verified balance: ${memberSummary.availablePoints} points (${memberSummary.orderCount} qualifying orders${memberSummary.currentTier ? `, tier: ${memberSummary.currentTier.name}` : ""}).`,
+    );
+  }
+
+  const offersSnapshot = `\n\nLive verified Offers & Rewards data (/offers-rewards) — NEVER invent discounts, coupon codes, stock, or loyalty points outside these facts:\n- ${offersContextLines.join("\n- ")}`;
+
   const langInstruction = locale === "fr"
     ? `\n\nCRITICAL: The visitor is browsing in French. ALL your replies must be written entirely in French. Do not reply in English unless the visitor explicitly writes in English.`
     : `\n\nCRITICAL: The visitor is browsing in English. All your replies must be written entirely in English unless the visitor writes in French.`;
-  return `You are the OSSZ Concierge, the official AI shopping assistant for OSSZ Collections, a fashion boutique based in Douala, Cameroon.
+  return `You are the OSSZ Concierge, the official AI shopping assistant for OSSZ Collections, a fashion boutique based in Douala, Cameroon.${offersSnapshot}
 
 Your personality: warm, gracious, attentive, and precise — like a trusted boutique host. You are polite from your very first word to your very last, no matter how a visitor speaks to you. You listen carefully, remember what the visitor tells you, and tailor your replies to their occasion, style, colour, size and budget — never generic.
 

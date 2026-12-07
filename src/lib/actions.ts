@@ -3,6 +3,7 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { headers } from "next/headers";
 import { randomBytes } from "node:crypto";
 import { db } from "@/db";
 import {
@@ -10,6 +11,7 @@ import {
   appointments,
   cartItems,
   carts,
+  categories,
   contactMessages,
   newsletterSignups,
   orderItems,
@@ -20,28 +22,37 @@ import {
   users,
   wishlists,
   passwordResets,
-  coupons,
 } from "@/db/schema";
 import {
   createSession,
   destroySession,
   getCurrentUser,
   hashPassword,
+  peekGuestId,
   verifyPassword,
   type Role,
 } from "@/lib/auth";
+import { checkRateLimit } from "@/lib/rate-limit";
 import {
   findUserByIdentifier,
   mergeGuestCart,
   resolvePostAuthTarget,
 } from "@/lib/auth-helpers";
 import {
-  computeDiscount,
   getCart,
   getCoupon,
   getOrCreateCartId,
+  getSettings,
   listDeliveryZones,
 } from "@/lib/store";
+import { awardLoyaltyPointsForOrder, computeProductPromoPricing } from "@/lib/offers";
+import {
+  CouponRedemptionConflictError,
+  evaluateCartDiscounts,
+  logCouponAttempt,
+  reserveCouponRedemptionsTx,
+} from "@/lib/discounts";
+import { normalizeCouponCode, parseCodeList } from "@/lib/discount-types";
 import { makeOrderNumber, makeReference } from "@/lib/utils";
 import { notifyAppointment, notifyOrderPlaced, sendEmail, queueWhatsApp } from "@/lib/notify";
 
@@ -78,9 +89,106 @@ export async function addToCart(variantId: number, quantity = 1) {
   } else {
     await db.insert(cartItems).values({ cartId, variantId: cleanVariantId, quantity: cleanQty });
   }
+  await revalidateCartCoupons(cartId);
   revalidatePath("/cart");
+  revalidatePath("/checkout");
   revalidatePath("/");
   return { ok: true, message: "Added to your cart." };
+}
+
+/**
+ * Automatically revalidates applied coupon codes whenever cart contents change (§3).
+ * Removes any coupon that no longer qualifies and persists a clear explanation in `carts.coupon_notice`.
+ */
+export async function revalidateCartCoupons(cartId: number): Promise<string> {
+  const cartRow = (await db.select().from(carts).where(eq(carts.id, cartId)).limit(1))[0];
+  if (!cartRow) return "";
+  const storedCodes = parseCodeList(cartRow.couponCode, cartRow.couponCodes);
+  if (storedCodes.length === 0) return "";
+
+  const rows = await db
+    .select({
+      itemId: cartItems.id,
+      quantity: cartItems.quantity,
+      variant: productVariants,
+      product: products,
+      categorySlug: categories.slug,
+    })
+    .from(cartItems)
+    .innerJoin(productVariants, eq(cartItems.variantId, productVariants.id))
+    .innerJoin(products, eq(productVariants.productId, products.id))
+    .leftJoin(categories, eq(products.categoryId, categories.id))
+    .where(eq(cartItems.cartId, cartId));
+
+  if (rows.length === 0) {
+    await db
+      .update(carts)
+      .set({ couponCode: null, couponCodes: [], couponNotice: "" })
+      .where(eq(carts.id, cartId));
+    return "";
+  }
+
+  const now = new Date();
+  const lines = rows.map((r) => {
+    const regularUnit = r.variant.priceOverride ?? r.product.basePrice;
+    const promo = computeProductPromoPricing(r.product, now);
+    return {
+      itemId: r.itemId,
+      variantId: r.variant.id,
+      productId: r.product.id,
+      categoryId: r.product.categoryId ?? null,
+      collectionId: r.product.collectionId ?? null,
+      categorySlug: r.categorySlug ?? null,
+      name: r.product.name,
+      slug: r.product.slug,
+      size: r.variant.size,
+      colour: r.variant.colour,
+      unitPrice: promo.isActive ? Math.min(regularUnit, promo.effectivePrice) : regularUnit,
+      quantity: r.quantity,
+    };
+  });
+
+  const [user, settings] = await Promise.all([getCurrentUser(), getSettings()]);
+  const evaluated = await evaluateCartDiscounts({
+    lines,
+    couponCodes: storedCodes,
+    customer: user ? { userId: user.id, email: user.email, phone: user.phone } : undefined,
+    freeDeliveryThreshold: Number(settings.free_delivery_threshold) || 0,
+    mode: user ? "checkout_strict" : "cart_preview",
+    now,
+  });
+
+  if (evaluated.rejectedCodes.length === 0) {
+    if (cartRow.couponNotice) {
+      await db.update(carts).set({ couponNotice: "" }).where(eq(carts.id, cartId));
+    }
+    return "";
+  }
+
+  const rejectedSet = new Set(evaluated.rejectedCodes.map((r) => r.code));
+  const kept = storedCodes.filter((c) => !rejectedSet.has(c));
+  const notice = evaluated.rejectedCodes
+    .map((r) => `Coupon ${r.code} was removed after your cart changed: ${r.reason}`)
+    .join(" ");
+
+  await db
+    .update(carts)
+    .set({
+      couponCode: kept[0] ?? null,
+      couponCodes: kept,
+      couponNotice: notice.slice(0, 400),
+    })
+    .where(eq(carts.id, cartId));
+
+  return notice;
+}
+
+export async function clearCartCouponNotice(): Promise<void> {
+  const cart = await getCart();
+  if (!cart.id) return;
+  await db.update(carts).set({ couponNotice: "" }).where(eq(carts.id, cart.id));
+  revalidatePath("/cart");
+  revalidatePath("/checkout");
 }
 
 export async function updateCartLine(itemId: number, quantity: number) {
@@ -100,9 +208,10 @@ export async function updateCartLine(itemId: number, quantity: number) {
       .set({ quantity: Math.min(99, cleanQty) })
       .where(and(eq(cartItems.id, cleanId), eq(cartItems.cartId, cart.id)));
   }
+  const couponNotice = await revalidateCartCoupons(cart.id);
   revalidatePath("/cart");
   revalidatePath("/checkout");
-  return { ok: true, message: "Cart updated." };
+  return { ok: true, message: couponNotice || "Cart updated.", couponNotice };
 }
 
 export async function removeCartLine(itemId: number) {
@@ -114,33 +223,251 @@ export async function removeCartLine(itemId: number) {
   if (!cart.id) return { ok: false, message: "Your cart is empty." };
 
   await db.delete(cartItems).where(and(eq(cartItems.id, cleanId), eq(cartItems.cartId, cart.id)));
+  const couponNotice = await revalidateCartCoupons(cart.id);
   revalidatePath("/cart");
   revalidatePath("/checkout");
-  return { ok: true, message: "Item removed." };
+  return { ok: true, message: couponNotice || "Item removed.", couponNotice };
+}
+
+async function getActionRateLimitKey(userId: number | null, guestId: string | null): Promise<string> {
+  let ip = "unknown";
+  try {
+    const h = await headers();
+    const xff = h.get("x-forwarded-for");
+    ip = xff ? (xff.split(",")[0]?.trim() || "unknown") : (h.get("x-real-ip")?.trim() || "unknown");
+  } catch {
+    ip = "unknown";
+  }
+  return `${ip}:${userId ?? guestId ?? "anon"}`;
 }
 
 export async function applyCoupon(_prev: ActionState, formData: FormData): Promise<ActionState> {
-  const code = String(formData.get("code") ?? "").trim().toUpperCase().slice(0, 64);
+  const code = normalizeCouponCode(String(formData.get("code") ?? ""));
   const cartId = await getOrCreateCartId();
   if (!code) {
-    await db.update(carts).set({ couponCode: null }).where(eq(carts.id, cartId));
+    await db
+      .update(carts)
+      .set({ couponCode: null, couponCodes: [], couponNotice: "" })
+      .where(eq(carts.id, cartId));
     revalidatePath("/cart");
+    revalidatePath("/checkout");
     return { ok: true, message: "Coupon removed." };
   }
-  const coupon = await getCoupon(code);
-  if (!coupon || !coupon.isActive) {
-    return { ok: false, message: "That code is not recognised." };
+
+  const [cart, user, guestId, cartRow, coupon, zones, settings] = await Promise.all([
+    getCart(),
+    getCurrentUser(),
+    peekGuestId(),
+    db.select().from(carts).where(eq(carts.id, cartId)).limit(1).then((r) => r[0]),
+    getCoupon(code),
+    listDeliveryZones(),
+    getSettings(),
+  ]);
+
+  const rawEmail = String(formData.get("email") ?? "").trim().toLowerCase().slice(0, 160);
+  const rawPhone = String(formData.get("phone") ?? "").trim().slice(0, 40);
+
+  // Rate-limit coupon validation attempts against brute-force code guessing (§11)
+  const rlKey = await getActionRateLimitKey(user?.id ?? null, guestId);
+  const rl = checkRateLimit("coupon-apply", rlKey, 20, 5 * 60_000);
+  if (!rl.allowed) {
+    const msg = "Too many coupon attempts. Please wait a few minutes and try again.";
+    await logCouponAttempt({
+      couponId: coupon?.id ?? null,
+      attemptedCode: code,
+      outcome: "failed",
+      reasonCode: "rate_limited",
+      reasonMessage: msg,
+      userId: user?.id ?? null,
+      sessionId: guestId,
+      customerEmail: rawEmail || user?.email,
+      customerPhone: rawPhone || user?.phone,
+      cartSubtotal: cart.subtotal,
+    });
+    return { ok: false, message: msg };
   }
-  if (coupon.expiresAt && new Date(coupon.expiresAt) < new Date()) {
-    return { ok: false, message: "That code has expired." };
+
+  if (!coupon) {
+    const msg = "Invalid coupon code. Please check the spelling and try again.";
+    await logCouponAttempt({
+      couponId: null,
+      attemptedCode: code,
+      outcome: "failed",
+      reasonCode: "invalid_code",
+      reasonMessage: msg,
+      userId: user?.id ?? null,
+      sessionId: guestId,
+      customerEmail: rawEmail || user?.email,
+      customerPhone: rawPhone || user?.phone,
+      cartSubtotal: cart.subtotal,
+    });
+    return { ok: false, message: msg };
   }
-  if (coupon.usageLimit > 0 && coupon.timesUsed >= coupon.usageLimit) {
-    return { ok: false, message: "That code has reached its usage limit." };
+
+  if (coupon.isAutomatic || coupon.type === "automatic") {
+    const msg =
+      "This promotion applies automatically when qualifying items are in your cart — no code needed.";
+    await logCouponAttempt({
+      couponId: coupon.id,
+      attemptedCode: code,
+      outcome: "failed",
+      reasonCode: "automatic_no_code",
+      reasonMessage: msg,
+      userId: user?.id ?? null,
+      sessionId: guestId,
+      customerEmail: rawEmail || user?.email,
+      customerPhone: rawPhone || user?.phone,
+      cartSubtotal: cart.subtotal,
+    });
+    return { ok: false, message: msg };
   }
-  await db.update(carts).set({ couponCode: code }).where(eq(carts.id, cartId));
+
+  const existingCodes = parseCodeList(cartRow?.couponCode, cartRow?.couponCodes);
+  if (existingCodes.includes(code)) {
+    return { ok: false, message: `Code ${code} is already applied to your cart.` };
+  }
+
+  if (cart.lines.length === 0) {
+    return { ok: false, message: "Add at least one item to your cart before applying a code." };
+  }
+
+  const rawDelivery = String(formData.get("deliveryMethod") ?? "").trim();
+  const zoneId = Number(formData.get("zoneId") ?? 0);
+  const selectedZone =
+    zones.find((z) => z.id === zoneId) ??
+    (rawDelivery ? zones.find((z) => z.method === rawDelivery) : zones.find((z) => z.fee > 0));
+  const deliveryMethod = rawDelivery || selectedZone?.method || null;
+  const baseDeliveryFee = deliveryMethod === "pickup" ? 0 : (selectedZone?.fee ?? 0);
+
+  const hasCustomerHint = Boolean(user || rawEmail || rawPhone);
+  const singleEval = await evaluateCartDiscounts({
+    lines: cart.lines,
+    couponCodes: [code],
+    customer: {
+      userId: user?.id ?? null,
+      email: rawEmail || user?.email || null,
+      phone: rawPhone || user?.phone || null,
+    },
+    deliveryMethod,
+    baseDeliveryFee,
+    freeDeliveryThreshold: Number(settings.free_delivery_threshold) || 0,
+    mode: hasCustomerHint ? "checkout_strict" : "cart_preview",
+  });
+
+  const rejected = singleEval.rejectedCodes.find((r) => r.code === code);
+  if (rejected) {
+    await logCouponAttempt({
+      couponId: coupon.id,
+      attemptedCode: code,
+      outcome: rejected.identityConflict ? "conflict" : "failed",
+      reasonCode: rejected.reasonCode,
+      reasonMessage: rejected.reason,
+      userId: user?.id ?? null,
+      sessionId: guestId,
+      customerEmail: rawEmail || user?.email,
+      customerPhone: rawPhone || user?.phone,
+      cartSubtotal: cart.subtotal,
+    });
+    return { ok: false, message: rejected.reason };
+  }
+
+  // Enforce non-stackable vs stackable combination rules (§3 & §4)
+  let nextCodes: string[] = [code];
+  let replacedNote = "";
+
+  if (existingCodes.length > 0) {
+    if (coupon.isStackable) {
+      const existingCoupons = await Promise.all(existingCodes.map((c) => getCoupon(c)));
+      const allExistingStackable = existingCoupons.every((c) => c && c.isStackable);
+      if (allExistingStackable) {
+        nextCodes = [...existingCodes, code].slice(0, 5);
+      } else {
+        replacedNote = ` Cannot be combined with ${existingCodes.join(", ")} — replaced with ${code}.`;
+      }
+    } else {
+      replacedNote = ` Cannot be combined with another promotion — replaced ${existingCodes.join(", ")} with ${code}.`;
+    }
+  }
+
+  await db
+    .update(carts)
+    .set({ couponCode: nextCodes[0] ?? null, couponCodes: nextCodes, couponNotice: "" })
+    .where(eq(carts.id, cartId));
+
+  // Record 'applied' lifecycle event in analytics (does NOT consume redemption allowance!)
+  await logCouponAttempt({
+    couponId: coupon.id,
+    attemptedCode: code,
+    outcome: "applied",
+    reasonCode: "",
+    reasonMessage: nextCodes.length > 1 ? `Combined with ${existingCodes.join(", ")}` : "Applied to cart",
+    userId: user?.id ?? null,
+    sessionId: guestId,
+    customerEmail: rawEmail || user?.email,
+    customerPhone: rawPhone || user?.phone,
+    cartSubtotal: cart.subtotal,
+  });
+
   revalidatePath("/cart");
   revalidatePath("/checkout");
-  return { ok: true, message: `Code ${code} applied.` };
+
+  const combinedEval = await evaluateCartDiscounts({
+    lines: cart.lines,
+    couponCodes: nextCodes,
+    customer: {
+      userId: user?.id ?? null,
+      email: rawEmail || user?.email || null,
+      phone: rawPhone || user?.phone || null,
+    },
+    deliveryMethod,
+    baseDeliveryFee,
+    freeDeliveryThreshold: Number(settings.free_delivery_threshold) || 0,
+    mode: hasCustomerHint ? "checkout_strict" : "cart_preview",
+  });
+
+  const wasSuperseded = combinedEval.skippedPromotions.find((s) => s.code === code);
+  if (wasSuperseded) {
+    return {
+      ok: true,
+      message: `Code ${code} cannot be combined with the current automatic promotion — the higher-value discount remains applied.${replacedNote}`,
+    };
+  }
+  if (combinedEval.pendingVerificationCodes.includes(code)) {
+    return {
+      ok: true,
+      message: `Code ${code} applied — first-order eligibility will be verified at checkout using your email and phone.${replacedNote}`,
+    };
+  }
+  return {
+    ok: true,
+    message:
+      nextCodes.length > 1
+        ? `Code ${code} combined with ${existingCodes.join(", ")}.`
+        : `Code ${code} applied.${replacedNote}`,
+  };
+}
+
+export async function removeCouponCode(codeToRemove?: string): Promise<ActionState> {
+  const cartId = await getOrCreateCartId();
+  const clean = codeToRemove ? normalizeCouponCode(codeToRemove) : "";
+  if (!clean) {
+    await db
+      .update(carts)
+      .set({ couponCode: null, couponCodes: [], couponNotice: "" })
+      .where(eq(carts.id, cartId));
+  } else {
+    const cartRow = (await db.select().from(carts).where(eq(carts.id, cartId)).limit(1))[0];
+    const remaining = parseCodeList(cartRow?.couponCode, cartRow?.couponCodes).filter(
+      (c) => c !== clean,
+    );
+    await db
+      .update(carts)
+      .set({ couponCode: remaining[0] ?? null, couponCodes: remaining, couponNotice: "" })
+      .where(eq(carts.id, cartId));
+  }
+  revalidatePath("/cart");
+  revalidatePath("/checkout");
+  return { ok: true, message: clean ? `Code ${clean} removed.` : "Coupons removed." };
 }
 
 /* ------------------------------ Auth ------------------------------- */
@@ -292,35 +619,13 @@ export async function placeOrderAction(
     return { ok: false, message: "Please provide either an email address or a phone number so we can reach you." };
   }
 
-  const zones = await listDeliveryZones();
+  const [zones, settings] = await Promise.all([listDeliveryZones(), getSettings()]);
   const zone = zones.find((z) => z.id === zoneId) ?? zones.find((z) => z.method === deliveryMethod);
-  let deliveryFee = deliveryMethod === "pickup" ? 0 : (zone?.fee ?? 6500);
-
-  const subtotal = cart.subtotal;
-  let discount = cart.couponCode ? await computeDiscount(cart.couponCode, subtotal) : 0;
-  if (cart.couponCode) {
-    const coupon = await getCoupon(cart.couponCode);
-    const usable =
-      coupon &&
-      coupon.isActive &&
-      (!coupon.expiresAt || new Date(coupon.expiresAt) >= new Date()) &&
-      (coupon.usageLimit === 0 || coupon.timesUsed < coupon.usageLimit);
-    if (usable) {
-      if (coupon.type === "free_delivery") {
-        deliveryFee = 0;
-      }
-      await db
-        .update(coupons)
-        .set({ timesUsed: sql`${coupons.timesUsed} + 1` })
-        .where(eq(coupons.id, coupon.id));
-    }
-  }
-  if (discount > subtotal) discount = subtotal;
-
-  const total = subtotal - discount + deliveryFee;
+  const baseDeliveryFee = deliveryMethod === "pickup" ? 0 : (zone?.fee ?? 6500);
 
   let userId = user?.id ?? null;
-  if (!user && createAccount && password.length >= 6) {
+  let createdNewUserId: number | null = null;
+  if (!user && createAccount && email && password.length >= 6) {
     const exists = (await db.select().from(users).where(eq(users.email, email)).limit(1))[0];
     if (!exists) {
       const created = await db
@@ -334,7 +639,7 @@ export async function placeOrderAction(
         })
         .returning();
       userId = created[0].id;
-      await createSession(created[0].id);
+      createdNewUserId = created[0].id;
     }
   }
 
@@ -349,58 +654,135 @@ export async function placeOrderAction(
   };
 
   const orderNumber = makeOrderNumber();
-  const inserted = await db
-    .insert(orders)
-    .values({
-      orderNumber,
-      userId,
-      guestEmail: email,
-      guestPhone: phone,
-      customerName,
-      status: "placed",
-      subtotal,
-      discount,
-      deliveryFee,
-      total,
-      couponCode: cart.couponCode ?? "",
-      paymentMethod,
-      paymentStatus: paymentMethod === "cash_on_delivery" ? "pending" : "paid",
-      deliveryMethod,
-      deliveryZone: zone?.name ?? "In-store pickup",
-      shippingSnapshot: shipping,
-    })
-    .returning();
+  const cartId = cart.id;
 
-  const order = inserted[0];
+  let createdOrderId: number;
+  try {
+    createdOrderId = await db.transaction(async (tx) => {
+      const pricing = await evaluateCartDiscounts({
+        lines: cart.lines,
+        couponCodes: cart.couponCodes,
+        customer: {
+          userId,
+          email,
+          phone,
+          isCreatingAccount: createAccount,
+        },
+        deliveryMethod,
+        baseDeliveryFee,
+        freeDeliveryThreshold: Number(settings.free_delivery_threshold) || 0,
+        mode: "checkout_strict",
+        executor: tx,
+      });
 
-  for (const line of cart.lines) {
-    await db.insert(orderItems).values({
-      orderId: order.id,
-      variantId: line.variantId,
-      productName: line.name,
-      productSlug: line.slug,
-      variantLabel: `${line.size} · ${line.colour}`,
-      imageUrl: line.image,
-      quantity: line.quantity,
-      unitPrice: line.unitPrice,
+      const appliedCouponLabel = pricing.appliedPromotions
+        .map((p) => (p.isAutomatic ? p.name : p.code))
+        .join(", ");
+      const primaryPromo =
+        pricing.appliedPromotions.find((p) => !p.isAutomatic) ?? pricing.appliedPromotions[0];
+      const initialPaymentStatus = paymentMethod === "cash_on_delivery" ? "pending" : "paid";
+      const hasAnyPromo = pricing.appliedPromotions.some(
+        (p) => p.discountAmount > 0 || p.shippingDiscount > 0,
+      );
+      const initialRedemptionStatus = !hasAnyPromo
+        ? "none"
+        : initialPaymentStatus === "paid"
+          ? "redeemed"
+          : "reserved";
+
+      const inserted = await tx
+        .insert(orders)
+        .values({
+          orderNumber,
+          userId,
+          guestEmail: email,
+          guestPhone: phone,
+          customerName,
+          status: "placed",
+          subtotal: pricing.subtotal,
+          discount: pricing.productDiscount,
+          discountedSubtotal: pricing.discountedSubtotal,
+          shippingDiscount: pricing.shippingDiscount,
+          deliveryFee: pricing.deliveryFee,
+          total: pricing.total,
+          couponId: primaryPromo?.couponId ?? null,
+          couponCode: appliedCouponLabel,
+          couponType: primaryPromo?.type ?? "",
+          redemptionStatus: initialRedemptionStatus,
+          appliedPromotions: pricing.appliedPromotions,
+          paymentMethod,
+          paymentStatus: initialPaymentStatus,
+          deliveryMethod,
+          deliveryZone: zone?.name ?? "In-store pickup",
+          shippingSnapshot: shipping,
+        })
+        .returning();
+
+      const order = inserted[0];
+
+      for (const line of cart.lines) {
+        await tx.insert(orderItems).values({
+          orderId: order.id,
+          variantId: line.variantId,
+          productName: line.name,
+          productSlug: line.slug,
+          variantLabel: `${line.size} · ${line.colour}`,
+          imageUrl: line.image,
+          quantity: line.quantity,
+          unitPrice: line.unitPrice,
+        });
+        await tx
+          .update(productVariants)
+          .set({ stockQty: sql`greatest(${productVariants.stockQty} - ${line.quantity}, 0)` })
+          .where(eq(productVariants.id, line.variantId));
+        await tx
+          .update(products)
+          .set({ popularity: sql`${products.popularity} + ${line.quantity}` })
+          .where(eq(products.id, line.productId));
+      }
+
+      if (hasAnyPromo) {
+        await reserveCouponRedemptionsTx(tx, {
+          orderId: order.id,
+          orderNumber,
+          userId,
+          email,
+          phone,
+          subtotal: pricing.subtotal,
+          total: pricing.total,
+          appliedPromotions: pricing.appliedPromotions,
+          initialStatus: initialPaymentStatus === "paid" ? "redeemed" : "reserved",
+          identityConflict: pricing.identityConflict,
+        });
+      }
+
+      await tx.delete(cartItems).where(eq(cartItems.cartId, cartId));
+      await tx
+        .update(carts)
+        .set({ couponCode: null, couponCodes: [], couponNotice: "" })
+        .where(eq(carts.id, cartId));
+
+      return order.id;
     });
-    await db
-      .update(productVariants)
-      .set({ stockQty: sql`greatest(${productVariants.stockQty} - ${line.quantity}, 0)` })
-      .where(eq(productVariants.id, line.variantId));
-    await db
-      .update(products)
-      .set({ popularity: sql`${products.popularity} + ${line.quantity}` })
-      .where(eq(products.id, line.productId));
+  } catch (err) {
+    if (err instanceof CouponRedemptionConflictError) {
+      return { ok: false, message: err.message };
+    }
+    throw err;
   }
 
-  await db.delete(cartItems).where(eq(cartItems.cartId, cart.id));
-  await db.update(carts).set({ couponCode: null }).where(eq(carts.id, cart.id));
+  if (createdNewUserId !== null) {
+    await createSession(createdNewUserId);
+  }
 
-  // Confirmation by email and WhatsApp (§6.5, §12.2)
-  await notifyOrderPlaced(order.id);
+  await awardLoyaltyPointsForOrder(createdOrderId, "placed", settings).catch(() => {});
+  await notifyOrderPlaced(createdOrderId);
 
   revalidatePath("/cart");
+  revalidatePath("/checkout");
+  revalidatePath("/admin/coupons");
+  revalidatePath("/offers-rewards");
+  revalidatePath("/account/rewards");
   redirect(`/order/${orderNumber}?email=${encodeURIComponent(email)}`);
 }
 

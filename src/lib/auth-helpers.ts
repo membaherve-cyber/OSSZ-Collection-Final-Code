@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { cartItems, carts, users } from "@/db/schema";
 import { canEnterBackOffice, peekGuestId, type Role } from "@/lib/auth";
+import { parseCodeList } from "@/lib/discount-types";
 
 /**
  * Staff sign in with a short username, customers with their email address.
@@ -46,6 +47,18 @@ export async function mergeGuestCart(userId: number) {
         .insert(cartItems)
         .values({ cartId: userCart.id, variantId: line.variantId, quantity: line.quantity });
     }
+  }
+  const mergedCodes = Array.from(
+    new Set([
+      ...parseCodeList(userCart.couponCode, userCart.couponCodes),
+      ...parseCodeList(guestCart.couponCode, guestCart.couponCodes),
+    ]),
+  ).slice(0, 5);
+  if (mergedCodes.length > 0) {
+    await db
+      .update(carts)
+      .set({ couponCode: mergedCodes[0] ?? null, couponCodes: mergedCodes })
+      .where(eq(carts.id, userCart.id));
   }
   await db.delete(carts).where(eq(carts.id, guestCart.id));
 }

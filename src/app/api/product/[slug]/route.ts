@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { productImages, productVariants, products } from "@/db/schema";
 import { getSettings } from "@/lib/store";
 import { getCurrentUser } from "@/lib/auth";
+import { computeProductPromoPricing } from "@/lib/offers";
 import { normaliseLocale, pick } from "@/lib/i18n";
 
 export const dynamic = "force-dynamic";
@@ -40,21 +41,30 @@ export async function GET(
     getCurrentUser(),
   ]);
 
+  const promo = computeProductPromoPricing(product);
+  const activePrice = promo.isActive ? promo.effectivePrice : product.basePrice;
+
   return NextResponse.json({
     name: pick(locale, product.name, product.nameFr),
     slug: product.slug,
     description: pick(locale, product.description, product.descriptionFr),
-    basePrice: product.basePrice,
+    basePrice: activePrice,
+    originalPrice: promo.isActive ? promo.originalPrice : undefined,
+    discountPercent: promo.isActive ? promo.discountPercent : undefined,
+    promoBadge: promo.isActive ? promo.badge : undefined,
     image: images[0]?.url ?? "",
     images: images.map((i) => ({ url: i.url, alt: i.altText })),
     codEnabled: settings.cod_enabled === "true",
     signedIn: Boolean(user),
-    variants: variants.map((v) => ({
-      id: v.id,
-      size: v.size,
-      colour: v.colour,
-      stockQty: v.stockQty,
-      price: v.priceOverride ?? product.basePrice,
-    })),
+    variants: variants.map((v) => {
+      const regular = v.priceOverride ?? product.basePrice;
+      return {
+        id: v.id,
+        size: v.size,
+        colour: v.colour,
+        stockQty: v.stockQty,
+        price: promo.isActive ? Math.min(regular, promo.effectivePrice) : regular,
+      };
+    }),
   });
 }
