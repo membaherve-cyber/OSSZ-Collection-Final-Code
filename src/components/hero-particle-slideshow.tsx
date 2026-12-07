@@ -1,34 +1,49 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Locale } from "@/lib/i18n";
-import {
-  TransitionSelector,
-  computeContainRect,
-  createTransitionInstance,
-  type ContainRect,
-  type TransitionEffectId,
-  type TransitionInstance,
-} from "@/lib/hero-transitions";
-import {
-  DEFAULT_HERO_SLIDES,
-  toCanvasSafeHeroUrl,
-  type HeroPhoto,
-} from "@/lib/hero-slides";
+import { computeContainRect, type ContainRect } from "@/lib/hero-transitions";
+import { DEFAULT_HERO_SLIDES, type HeroPhoto } from "@/lib/hero-slides";
 
 /**
- * Unhurried, slow-motion luxury slideshow phase durations:
- * - Phase 1 (Image Display): 8,000 ms
- * - Phase 3 (Slow Canvas Vanishing Effect): 4,200 ms
- * Total cycle per individual image = 12,200 ms.
+ * Unhurried, slow-motion luxury editorial slideshow cadence:
+ * - Initial resting dwell before first transition: 5,000 ms
+ * - Resting image display dwell per slide: 8,000 ms
+ * - Slow GPU-composited transition (matches --hero-transition-ms in globals.css): 4,200 ms
+ * Total cycle per slide after first = 12,200 ms.
  */
+const INITIAL_DISPLAY_DURATION_MS = 5000;
 const DISPLAY_DURATION_MS = 8000;
 const TRANSITION_DURATION_MS = 4200;
-/** Pre-build the next vanishing effect ahead of transition start for zero-flicker handoff. */
-const PRECOMPUTE_LEAD_MS = 1500;
+const SLIDE_INTERVAL_MS = DISPLAY_DURATION_MS + TRANSITION_DURATION_MS;
+const IMAGE_READY_RETRY_MS = 250;
+const MAX_IMAGE_WAIT_MS = 4000;
 
-type EnginePhase = "display" | "transitioning" | "reduced-crossfade";
+export type HeroTransitionType =
+  | "fade"
+  | "zoom-in"
+  | "zoom-out"
+  | "slide-left"
+  | "slide-right"
+  | "slide-up"
+  | "slide-down"
+  | "drift-left"
+  | "drift-right"
+  | "rise-zoom";
+
+const TRANSITION_TYPES: readonly HeroTransitionType[] = [
+  "fade",
+  "zoom-in",
+  "zoom-out",
+  "slide-left",
+  "slide-right",
+  "slide-up",
+  "slide-down",
+  "drift-left",
+  "drift-right",
+  "rise-zoom",
+] as const;
 
 export interface HeroParticleSlideshowProps {
   locale: Locale;
@@ -38,16 +53,65 @@ export interface HeroParticleSlideshowProps {
   bookLabel: string;
 }
 
-function clamp01(v: number): number {
-  return v < 0 ? 0 : v > 1 ? 1 : v;
+function randomIndex(maxExclusive: number): number {
+  if (maxExclusive <= 1) return 0;
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    return buf[0] % maxExclusive;
+  }
+  return Math.floor(Math.random() * maxExclusive);
 }
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp01((x - edge0) / (edge1 - edge0));
-  return t * t * (3 - 2 * t);
+function createShuffledBag(): HeroTransitionType[] {
+  const bag = [...TRANSITION_TYPES];
+  for (let i = bag.length - 1; i > 0; i -= 1) {
+    const j = randomIndex(i + 1);
+    const tmp = bag[i];
+    bag[i] = bag[j];
+    bag[j] = tmp;
+  }
+  return bag;
 }
 
-/** Shared overlap of two centered contain rects so CTAs never extend past either photo during transitions. */
+/**
+ * Draws the next random transition from a Fisher-Yates shuffled bag so every
+ * transition appears evenly in unpredictable order while excluding:
+ *   1. `lastGlobal` — prevents consecutive duplicate transitions.
+ *   2. `lastForIncoming` — guarantees the incoming slide always receives a fresh
+ *      CSS animation-name so @keyframes reliably restart even on a 2-slide deck
+ *      without ever resetting a slide's class while active or previous.
+ */
+function drawRandomTransition(
+  bag: HeroTransitionType[],
+  lastGlobal: HeroTransitionType | null,
+  lastForIncoming?: HeroTransitionType,
+): HeroTransitionType {
+  if (bag.length === 0) {
+    bag.push(...createShuffledBag());
+  }
+
+  let pickIdx = bag.findIndex(
+    (type) => type !== lastGlobal && type !== lastForIncoming,
+  );
+
+  if (pickIdx === -1) {
+    // Only excluded entry/entries left in current bag — replenish with a fresh shuffle.
+    bag.push(...createShuffledBag());
+    pickIdx = bag.findIndex(
+      (type) => type !== lastGlobal && type !== lastForIncoming,
+    );
+  }
+
+  if (pickIdx === -1) {
+    pickIdx = 0;
+  }
+
+  const [chosen] = bag.splice(pickIdx, 1);
+  return chosen;
+}
+
+/** Shared overlap of two centered contain rects so CTAs stay inside both photo bounds. */
 function intersectContainRects(a: ContainRect, b: ContainRect): ContainRect {
   const left = Math.max(a.dx, b.dx);
   const top = Math.max(a.dy, b.dy);
@@ -60,10 +124,22 @@ function intersectContainRects(a: ContainRect, b: ContainRect): ContainRect {
 }
 
 /**
- * Multi-effect cinematic hero slideshow with 10 distinct HTML5 Canvas vanishing
- * transitions selected randomly without consecutive repetition.
- * Preserves unmodified original photography, exact natural aspect ratios,
- * solid #000000 side backgrounds, and untouched hero UI/navigation.
+ * Flicker-free stacked hero slideshow with slow, random luxury transitions.
+ *
+ * All slide images stay permanently mounted inside the stage (`position: absolute;
+ * inset: 0; loading="eager"`), promoted to GPU layers (`will-change: transform, opacity;
+ * transform: translateZ(0); backface-visibility: hidden;`).
+ *
+ * Layer stacking invariant:
+ *   - `previousIndex` stays underneath at `z-index: 1`, `opacity: 1`, with its
+ *     finished transition class and final transform completely frozen.
+ *   - `currentIndex` animates slowly (`4,200 ms`) on top at `z-index: 2` from its
+ *     random starting state (`fade`, `zoom-in`, `zoom-out`, `slide-left`, `slide-right`,
+ *     `slide-up`, `slide-down`, `drift-left`, `drift-right`, or `rise-zoom`) to
+ *     `opacity: 1, transform: scale(1) translate(0, 0) translateZ(0)` with `fill-mode: both`.
+ *   - Nothing resets when a transition finishes — a slide's class/transform is only
+ *     cleared once it is no longer the active (`currentIndex`) or `previousIndex` slide,
+ *     while fully occluded behind `previousIndex` at `z-index: 0, opacity: 0`.
  */
 export function HeroParticleSlideshow({
   locale,
@@ -76,482 +152,346 @@ export function HeroParticleSlideshow({
     photos && photos.length > 0 ? photos : DEFAULT_HERO_SLIDES;
   const slidesKey = slideList.map((p) => p.src).join("|");
 
-  const [activeIndex, setActiveIndex] = useState(0);
-  const [canvasVisible, setCanvasVisible] = useState(false);
+  return (
+    <HeroSlideshowStage
+      key={slidesKey}
+      locale={locale}
+      slideList={slideList}
+      ctaLabel={ctaLabel}
+      ctaHref={ctaHref}
+      bookLabel={bookLabel}
+    />
+  );
+}
+
+interface HeroSlideshowStageProps {
+  locale: Locale;
+  slideList: readonly HeroPhoto[];
+  ctaLabel: string;
+  ctaHref: string;
+  bookLabel: string;
+}
+
+function HeroSlideshowStage({
+  locale,
+  slideList,
+  ctaLabel,
+  ctaHref,
+  bookLabel,
+}: HeroSlideshowStageProps) {
+  const slideCount = slideList.length;
+
+  const [currentIndex, setCurrentIndex] = useState<number>(0);
+  const [previousIndex, setPreviousIndex] = useState<number | null>(null);
+  const [transitionType, setTransitionType] = useState<HeroTransitionType>("fade");
+  // Maps only active (`currentIndex`) and frozen (`previousIndex`) slide indices
+  // to their assigned transition class so a slide's class/transform is never
+  // stripped until it drops out of both roles.
+  const [slideTransitions, setSlideTransitions] = useState<
+    Partial<Record<number, HeroTransitionType>>
+  >({});
   const [overlayReady, setOverlayReady] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const imgRef = useRef<HTMLImageElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
-  const activeIndexRef = useRef(0);
-  const canvasVisibleRef = useRef(false);
-  const pendingHideSrcRef = useRef<string | null>(null);
+  const imgRefs = useRef<Array<HTMLImageElement | null>>([]);
+  const failedIndicesRef = useRef<Set<number>>(new Set());
 
-  function syncOverlayToRect(rect: ContainRect) {
-    const overlay = overlayRef.current;
-    if (!overlay || rect.dw <= 0 || rect.dh <= 0) return;
-    overlay.style.width = `${Math.floor(rect.dw)}px`;
-    overlay.style.top = `${Math.ceil(rect.dy)}px`;
-    overlay.style.height = `${Math.floor(rect.dh)}px`;
-    setOverlayReady(true);
-  }
+  const currentIndexRef = useRef<number>(0);
+  const previousIndexRef = useRef<number | null>(null);
+  const transitionBagRef = useRef<HeroTransitionType[]>([]);
+  const lastTransitionRef = useRef<HeroTransitionType | null>(null);
+  const slideTransitionsRef = useRef<Partial<Record<number, HeroTransitionType>>>({});
+  const transitionLockUntilRef = useRef<number>(0);
+  const pendingManualIndexRef = useRef<number | null>(null);
 
-  /**
-   * Reveals/hides the canvas synchronously in the same frame as the
-   * Frame-0 render so the handoff is atomic (no React re-render delay
-   * that could reveal the canvas mid-transition and cause a pop).
-   * Show is instant (Frame 0 must cover the <img> immediately);
-   * hide uses a short fade so the canvas→<img> handoff blends instead
-   * of popping (masks 1px / sharpness differences between the two).
-   */
-  function setCanvasVisibleImmediate(visible: boolean) {
-    canvasVisibleRef.current = visible;
-    const canvas = canvasRef.current;
-    if (canvas) {
-      canvas.style.transition = "none";
-      canvas.style.opacity = visible ? "1" : "0";
-      canvas.style.visibility = visible ? "visible" : "hidden";
-    }
-    setCanvasVisible(visible);
-  }
+  const timerRef = useRef<number | null>(null);
+  const manualFlushTimerRef = useRef<number | null>(null);
+  const nextTickDueRef = useRef<number>(0);
+  const remainingMsRef = useRef<number | null>(null);
+  const waitStartedAtRef = useRef<number | null>(null);
+  const overlayReadyRef = useRef<boolean>(false);
 
-  function fadeCanvasOut() {
-    if (!canvasVisibleRef.current) return;
-    canvasVisibleRef.current = false;
-    const canvas = canvasRef.current;
-    if (canvas) {
-      canvas.style.transition = "opacity 180ms ease";
-      canvas.style.opacity = "0";
-      window.setTimeout(() => {
-        if (!canvasVisibleRef.current) {
-          canvas.style.visibility = "hidden";
-          canvas.style.transition = "none";
-        }
-      }, 200);
-    }
-    setCanvasVisible(false);
-  }
+  const syncOverlayBounds = useCallback(
+    (activeIdx: number, prevIdx: number | null) => {
+      const container = containerRef.current;
+      const overlay = overlayRef.current;
+      if (!container || !overlay) return;
 
-  /** True only when the DOM <img> actually displays the expected slide src. */
-  function isDomImgShowing(expectedSrc: string | null): boolean {
-    const domImg = imgRef.current;
-    if (!domImg || !expectedSrc) return false;
-    if (!domImg.complete || domImg.naturalWidth <= 0) return false;
-    // getAttribute returns the exact src React set (relative/proxied URL).
-    return domImg.getAttribute("src") === expectedSrc;
-  }
-
-  function syncOverlayFromImgElement() {
-    const container = containerRef.current;
-    const img = imgRef.current;
-    if (!container || !img || !img.complete || img.naturalWidth <= 0) return;
-    const rect = computeContainRect(
-      container.clientWidth,
-      container.clientHeight,
-      img.naturalWidth,
-      img.naturalHeight,
-    );
-    syncOverlayToRect(rect);
-  }
-
-  /** <img> onLoad: sync overlay + fade canvas out once the new slide is decoded. */
-  function handleImgLoad() {
-    syncOverlayFromImgElement();
-    const expected = pendingHideSrcRef.current;
-    if (expected && isDomImgShowing(expected)) {
-      pendingHideSrcRef.current = null;
-      fadeCanvasOut();
-    }
-  }
-
-  useEffect(() => {
-    activeIndexRef.current = activeIndex;
-  }, [activeIndex]);
-
-  useEffect(() => {
-    setActiveIndex(0);
-    activeIndexRef.current = 0;
-    pendingHideSrcRef.current = null;
-  }, [slidesKey]);
-
-  useEffect(() => {
-    const slideSrcs = slidesKey.split("|").filter(Boolean);
-    const container = containerRef.current;
-    const canvas = canvasRef.current;
-    if (!container || !canvas) return;
-
-    const applyBoundsForImg = (img: HTMLImageElement | null | undefined, other?: HTMLImageElement | null) => {
-      if (!img || !img.complete || img.naturalWidth <= 0) return;
       const boxW = Math.max(1, container.clientWidth);
       const boxH = Math.max(1, container.clientHeight);
-      const r1 = computeContainRect(boxW, boxH, img.naturalWidth, img.naturalHeight);
-      if (other && other.complete && other.naturalWidth > 0) {
-        const r2 = computeContainRect(boxW, boxH, other.naturalWidth, other.naturalHeight);
-        syncOverlayToRect(intersectContainRects(r1, r2));
-      } else {
-        syncOverlayToRect(r1);
-      }
-    };
+      const activeImg = imgRefs.current[activeIdx];
+      if (!activeImg || !activeImg.complete || activeImg.naturalWidth <= 0) return;
 
-    // Single-slide mode: still keep CTA overlay tightly confined to the image on load & resize
-    if (slideSrcs.length < 2) {
-      applyBoundsForImg(imgRef.current);
-      const singleRo = new ResizeObserver(() => applyBoundsForImg(imgRef.current));
-      singleRo.observe(container);
-      return () => singleRo.disconnect();
+      const activeRect = computeContainRect(
+        boxW,
+        boxH,
+        activeImg.naturalWidth,
+        activeImg.naturalHeight,
+      );
+
+      let targetRect = activeRect;
+      if (prevIdx !== null && prevIdx !== activeIdx) {
+        const prevImg = imgRefs.current[prevIdx];
+        if (prevImg && prevImg.complete && prevImg.naturalWidth > 0) {
+          const prevRect = computeContainRect(
+            boxW,
+            boxH,
+            prevImg.naturalWidth,
+            prevImg.naturalHeight,
+          );
+          targetRect = intersectContainRects(prevRect, activeRect);
+        }
+      }
+
+      if (targetRect.dw <= 0 || targetRect.dh <= 0) return;
+      overlay.style.width = `${Math.floor(targetRect.dw)}px`;
+      overlay.style.top = `${Math.ceil(targetRect.dy)}px`;
+      overlay.style.height = `${Math.floor(targetRect.dh)}px`;
+
+      if (!overlayReadyRef.current) {
+        overlayReadyRef.current = true;
+        setOverlayReady(true);
+      }
+    },
+    [],
+  );
+
+  const clearScheduledTimers = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (manualFlushTimerRef.current !== null) {
+      window.clearTimeout(manualFlushTimerRef.current);
+      manualFlushTimerRef.current = null;
+    }
+  }, []);
+
+  const commitTransition = useCallback(
+    (targetIdx: number) => {
+      const fromIdx = currentIndexRef.current;
+      if (slideCount < 2 || targetIdx === fromIdx) return;
+
+      const nextType = drawRandomTransition(
+        transitionBagRef.current,
+        lastTransitionRef.current,
+        slideTransitionsRef.current[targetIdx],
+      );
+
+      // Retain previousIndex's finished transition class verbatim so its
+      // completed transform stays frozen without restarting or popping.
+      // Any other index (now neither current nor previous) drops its class here
+      // while completely occluded at z-index: 0, opacity: 0.
+      const nextMap: Partial<Record<number, HeroTransitionType>> = {};
+      const prevClass = slideTransitionsRef.current[fromIdx];
+      if (prevClass) {
+        nextMap[fromIdx] = prevClass;
+      }
+      nextMap[targetIdx] = nextType;
+
+      previousIndexRef.current = fromIdx;
+      currentIndexRef.current = targetIdx;
+      lastTransitionRef.current = nextType;
+      slideTransitionsRef.current = nextMap;
+      transitionLockUntilRef.current = performance.now() + TRANSITION_DURATION_MS;
+      waitStartedAtRef.current = null;
+
+      syncOverlayBounds(targetIdx, fromIdx);
+
+      // Batched into a single React commit so z-index & animation classes apply atomically.
+      setPreviousIndex(fromIdx);
+      setCurrentIndex(targetIdx);
+      setTransitionType(nextType);
+      setSlideTransitions(nextMap);
+    },
+    [slideCount, syncOverlayBounds],
+  );
+
+  const scheduleNextAdvance = useCallback(
+    (initialDelayMs: number) => {
+      const arm = (delayMs: number) => {
+        if (timerRef.current !== null) {
+          window.clearTimeout(timerRef.current);
+          timerRef.current = null;
+        }
+        if (slideCount < 2 || typeof document === "undefined" || document.hidden) {
+          return;
+        }
+
+        const clampedDelay = Math.max(50, delayMs);
+        nextTickDueRef.current = performance.now() + clampedDelay;
+
+        timerRef.current = window.setTimeout(() => {
+          timerRef.current = null;
+          if (document.hidden) return;
+
+          const now = performance.now();
+          const targetIdx = (currentIndexRef.current + 1) % slideCount;
+          const targetImg = imgRefs.current[targetIdx];
+          const isReady =
+            Boolean(targetImg && targetImg.complete && targetImg.naturalWidth > 0) ||
+            failedIndicesRef.current.has(targetIdx);
+
+          if (!isReady) {
+            if (waitStartedAtRef.current === null) {
+              waitStartedAtRef.current = now;
+            }
+            if (now - waitStartedAtRef.current < MAX_IMAGE_WAIT_MS) {
+              arm(IMAGE_READY_RETRY_MS);
+              return;
+            }
+          }
+
+          commitTransition(targetIdx);
+          arm(SLIDE_INTERVAL_MS);
+        }, clampedDelay);
+      };
+
+      arm(initialDelayMs);
+    },
+    [commitTransition, slideCount],
+  );
+
+  const handleManualSelect = useCallback(
+    (targetIdx: number) => {
+      if (slideCount < 2) return;
+      if (targetIdx === currentIndexRef.current) {
+        pendingManualIndexRef.current = null;
+        return;
+      }
+
+      const targetImg = imgRefs.current[targetIdx];
+      if (
+        targetImg &&
+        (!targetImg.complete || targetImg.naturalWidth <= 0) &&
+        !failedIndicesRef.current.has(targetIdx)
+      ) {
+        return;
+      }
+
+      const remainingLock = transitionLockUntilRef.current - performance.now();
+      if (remainingLock > 30) {
+        // Queue the user's choice until the current slow 4.2s fade finishes at
+        // opacity: 1 so we never demote a half-transparent layer underneath.
+        pendingManualIndexRef.current = targetIdx;
+        if (manualFlushTimerRef.current !== null) {
+          window.clearTimeout(manualFlushTimerRef.current);
+        }
+        manualFlushTimerRef.current = window.setTimeout(() => {
+          manualFlushTimerRef.current = null;
+          const queued = pendingManualIndexRef.current;
+          pendingManualIndexRef.current = null;
+          if (queued === null || queued === currentIndexRef.current) return;
+          commitTransition(queued);
+          scheduleNextAdvance(SLIDE_INTERVAL_MS);
+        }, Math.ceil(remainingLock) + 20);
+        return;
+      }
+
+      pendingManualIndexRef.current = null;
+      if (manualFlushTimerRef.current !== null) {
+        window.clearTimeout(manualFlushTimerRef.current);
+        manualFlushTimerRef.current = null;
+      }
+      commitTransition(targetIdx);
+      scheduleNextAdvance(SLIDE_INTERVAL_MS);
+    },
+    [commitTransition, scheduleNextAdvance, slideCount],
+  );
+
+  const handleImageLoad = useCallback(
+    (idx: number, img: HTMLImageElement) => {
+      failedIndicesRef.current.delete(idx);
+      if (typeof img.decode === "function") {
+        img.decode().catch(() => {});
+      }
+      if (idx === currentIndexRef.current || idx === previousIndexRef.current) {
+        syncOverlayBounds(currentIndexRef.current, previousIndexRef.current);
+      }
+    },
+    [syncOverlayBounds],
+  );
+
+  const handleImageError = useCallback((idx: number) => {
+    failedIndicesRef.current.add(idx);
+  }, []);
+
+  // Pre-decode cached images on mount and keep CTA overlay locked to image bounds on resize.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    for (let i = 0; i < slideCount; i += 1) {
+      const img = imgRefs.current[i];
+      if (img && img.complete && img.naturalWidth > 0 && typeof img.decode === "function") {
+        img.decode().catch(() => {});
+      }
     }
 
-    const ctx = canvas.getContext("2d", { alpha: false });
-    if (!ctx) return;
-
-    // Ensure a clean start when slides change (hide any stale canvas frame).
-    setCanvasVisibleImmediate(false);
-
-    const selector = new TransitionSelector();
-
-    let cssW = container.clientWidth || 1200;
-    let cssH = container.clientHeight || 700;
-    let dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-
-    let phase: EnginePhase = "display";
-    let currentIdx = 0;
-    let nextIdx = 1;
-    let cycleCount = 0;
-    let phaseStartTs = performance.now();
-    let pausedAtElapsed: number | null = null;
-    let pendingEffect: TransitionEffectId | null = null;
-    let activeTransition: TransitionInstance | null = null;
-    let precomputedTransition: TransitionInstance | null = null;
-    let pendingHideForIndex: number | null = null;
-    let pendingHideDeadline = 0;
-    let rafId = 0;
-    let destroyed = false;
-
-    const loadedImgs: HTMLImageElement[] = slideSrcs.map((src, idx) => {
-      const img = new window.Image();
-      img.decoding = "async";
-      img.onload = () => {
-        if (!destroyed && idx === currentIdx && phase === "display") {
-          applyBoundsForImg(img);
-        }
-      };
-      img.src = toCanvasSafeHeroUrl(src);
-      return img;
-    });
-
-    const motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    let reducedMotion = motionMq.matches;
-    const onMotionChange = (e: MediaQueryListEvent) => {
-      reducedMotion = e.matches;
-    };
-    motionMq.addEventListener("change", onMotionChange);
-
-    const resizeCanvas = () => {
-      const nextW = Math.max(1, Math.round(container.clientWidth));
-      const nextH = Math.max(1, Math.round(container.clientHeight));
-      const sizeChanged = Math.abs(nextW - cssW) > 4 || Math.abs(nextH - cssH) > 4;
-      cssW = nextW;
-      cssH = nextH;
-      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-
-      canvas.width = Math.max(1, Math.round(cssW * dpr));
-      canvas.height = Math.max(1, Math.round(cssH * dpr));
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "high";
-
-      if (sizeChanged && precomputedTransition) {
-        precomputedTransition.dispose();
-        precomputedTransition = null;
-      }
-      applyBoundsForImg(loadedImgs[currentIdx] ?? imgRef.current);
-    };
-
-    resizeCanvas();
-
-    const drawSolidBlack = () => {
-      ctx.globalCompositeOperation = "source-over";
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = "#000000";
-      ctx.fillRect(0, 0, cssW, cssH);
-    };
-
-    const drawContained = (img: HTMLImageElement, alpha = 1) => {
-      if (!img.complete || img.naturalWidth <= 0 || alpha <= 0.001) return;
-      const r = computeContainRect(cssW, cssH, img.naturalWidth, img.naturalHeight);
-      ctx.save();
-      ctx.globalAlpha = clamp01(alpha);
-      ctx.drawImage(img, r.dx, r.dy, r.dw, r.dh);
-      ctx.restore();
-    };
-
-    const completeTransition = (now: number) => {
-      if (activeTransition) {
-        activeTransition.dispose();
-        activeTransition = null;
-      }
-      currentIdx = nextIdx;
-      cycleCount += 1;
-      phase = "display";
-      phaseStartTs = now;
-
-      // Paint crisp final incoming image over solid #000000 while React swaps underlying <img>
-      drawSolidBlack();
-      drawContained(loadedImgs[currentIdx], 1);
-      applyBoundsForImg(loadedImgs[currentIdx]);
-      activeIndexRef.current = currentIdx;
-      setActiveIndex(currentIdx);
-      // Hold canvas until the DOM <img> actually displays the new slide src
-      // (prevents flash of the old photo / black gap when decode is slow).
-      pendingHideForIndex = currentIdx;
-      pendingHideSrcRef.current = toCanvasSafeHeroUrl(slideSrcs[currentIdx]);
-      pendingHideDeadline = now + 1200;
-    };
-
-    const startTransition = (now: number): boolean => {
-      const fromImg = loadedImgs[currentIdx];
-      const toIdx = (currentIdx + 1) % slideSrcs.length;
-      const toImg = loadedImgs[toIdx];
-
-      if (
-        !fromImg.complete ||
-        fromImg.naturalWidth <= 0 ||
-        !toImg.complete ||
-        toImg.naturalWidth <= 0
-      ) {
-        return false;
-      }
-
-      nextIdx = toIdx;
-      phaseStartTs = now;
-      pendingHideForIndex = null;
-      pendingHideSrcRef.current = null;
-
-      // Keep CTAs strictly within the shared confines of outgoing & incoming pictures
-      applyBoundsForImg(fromImg, toImg);
-
-      if (reducedMotion) {
-        if (precomputedTransition) {
-          precomputedTransition.dispose();
-          precomputedTransition = null;
-        }
-        pendingEffect = null;
-        phase = "reduced-crossfade";
-        drawSolidBlack();
-        drawContained(fromImg, 1);
-        setCanvasVisibleImmediate(true);
-        return true;
-      }
-
-      if (
-        precomputedTransition &&
-        precomputedTransition.fromIndex === currentIdx &&
-        precomputedTransition.width === cssW &&
-        precomputedTransition.height === cssH
-      ) {
-        activeTransition = precomputedTransition;
-        precomputedTransition = null;
-        pendingEffect = null;
-      } else {
-        if (precomputedTransition) {
-          precomputedTransition.dispose();
-          precomputedTransition = null;
-        }
-        const effect = pendingEffect ?? selector.next();
-        pendingEffect = null;
-        activeTransition = createTransitionInstance(
-          effect,
-          fromImg,
-          currentIdx,
-          cssW,
-          cssH,
-          dpr,
-          cycleCount,
-        );
-      }
-
-      if (!activeTransition) {
-        phase = "reduced-crossfade";
-        drawSolidBlack();
-        drawContained(fromImg, 1);
-        setCanvasVisibleImmediate(true);
-        return true;
-      }
-
-      phase = "transitioning";
-      // Render exact Frame 0 (outgoing intact over #000000) before revealing canvas
-      activeTransition.render(ctx, toImg, 0);
-      setCanvasVisibleImmediate(true);
-      return true;
-    };
+    syncOverlayBounds(currentIndexRef.current, previousIndexRef.current);
 
     const ro = new ResizeObserver(() => {
-      if (destroyed) return;
-      const prevW = cssW;
-      const prevH = cssH;
-      resizeCanvas();
-      if (
-        phase === "transitioning" &&
-        (Math.abs(cssW - prevW) > 4 || Math.abs(cssH - prevH) > 4)
-      ) {
-        // Recreate the in-flight effect at the new size, preserving progress,
-        // instead of hard-cutting to the final frame (avoids resize jump).
-        const now = performance.now();
-        const progress = clamp01((now - phaseStartTs) / TRANSITION_DURATION_MS);
-        const effect = activeTransition?.effect;
-        const fromIdx = activeTransition?.fromIndex ?? currentIdx;
-        if (activeTransition) {
-          activeTransition.dispose();
-          activeTransition = null;
-        }
-        let recreated: TransitionInstance | null = null;
-        if (effect) {
-          recreated = createTransitionInstance(
-            effect,
-            loadedImgs[fromIdx],
-            fromIdx,
-            cssW,
-            cssH,
-            dpr,
-            cycleCount,
-          );
-        }
-        if (recreated) {
-          activeTransition = recreated;
-          phaseStartTs = now - progress * TRANSITION_DURATION_MS;
-          recreated.render(ctx, loadedImgs[nextIdx], progress);
-        } else {
-          completeTransition(now);
-        }
-      }
+      syncOverlayBounds(currentIndexRef.current, previousIndexRef.current);
     });
     ro.observe(container);
 
-    const tick = (now: number) => {
-      if (destroyed) return;
-
-      if (pendingHideForIndex !== null && phase === "display" && canvasVisibleRef.current) {
-        // Only fade out once the DOM <img> truly shows the new slide.
-        // (Checking activeIndexRef alone flashes the old photo because the
-        // ref updates before React re-renders the <img> src.)
-        const imgReady = isDomImgShowing(pendingHideSrcRef.current);
-        if (imgReady || now >= pendingHideDeadline) {
-          pendingHideForIndex = null;
-          pendingHideSrcRef.current = null;
-          fadeCanvasOut();
-        }
+    // Fallback reveal so CTAs never stay hidden if the initial image fails to load.
+    const revealTimer = window.setTimeout(() => {
+      if (!overlayReadyRef.current) {
+        overlayReadyRef.current = true;
+        setOverlayReady(true);
       }
-
-      const elapsed = now - phaseStartTs;
-
-      if (phase === "display") {
-        // Phase 2: Pre-sample / prepare the next distinct vanishing transition
-        if (
-          !reducedMotion &&
-          !precomputedTransition &&
-          elapsed >= DISPLAY_DURATION_MS - PRECOMPUTE_LEAD_MS
-        ) {
-          const fromImg = loadedImgs[currentIdx];
-          if (fromImg.complete && fromImg.naturalWidth > 0) {
-            if (!pendingEffect) {
-              pendingEffect = selector.next();
-            }
-            precomputedTransition = createTransitionInstance(
-              pendingEffect,
-              fromImg,
-              currentIdx,
-              cssW,
-              cssH,
-              dpr,
-              cycleCount,
-            );
-          }
-        }
-
-        // Trigger Phase 3 at exactly DISPLAY_DURATION_MS
-        if (elapsed >= DISPLAY_DURATION_MS) {
-          const started = startTransition(now);
-          if (!started && elapsed >= DISPLAY_DURATION_MS + 2000) {
-            // Images still not ready — force-advance so slideshow never freezes.
-            nextIdx = (currentIdx + 1) % slideSrcs.length;
-            completeTransition(now);
-          }
-        }
-      } else if (phase === "transitioning") {
-        const progress = clamp01(elapsed / TRANSITION_DURATION_MS);
-        if (progress >= 1 || !activeTransition) {
-          completeTransition(now);
-        } else {
-          activeTransition.render(ctx, loadedImgs[nextIdx], progress);
-        }
-      } else if (phase === "reduced-crossfade") {
-        const progress = clamp01(elapsed / TRANSITION_DURATION_MS);
-        if (progress >= 1) {
-          completeTransition(now);
-        } else {
-          drawSolidBlack();
-          const eased = smoothstep(0, 1, progress);
-          drawContained(loadedImgs[currentIdx], 1 - eased);
-          drawContained(loadedImgs[nextIdx], eased);
-        }
-      }
-
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    const onVisibilityChange = () => {
-      if (destroyed) return;
-      if (document.hidden) {
-        pausedAtElapsed = performance.now() - phaseStartTs;
-        if (rafId) {
-          window.cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
-      } else {
-        if (pausedAtElapsed !== null) {
-          if (phase !== "display") {
-            completeTransition(performance.now());
-          } else {
-            phaseStartTs =
-              performance.now() - Math.min(pausedAtElapsed, DISPLAY_DURATION_MS - 100);
-          }
-          pausedAtElapsed = null;
-        }
-        if (!rafId) {
-          rafId = window.requestAnimationFrame(tick);
-        }
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
-
-    rafId = window.requestAnimationFrame(tick);
+    }, 1500);
 
     return () => {
-      destroyed = true;
-      if (rafId) window.cancelAnimationFrame(rafId);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      motionMq.removeEventListener("change", onMotionChange);
       ro.disconnect();
-      if (activeTransition) {
-        activeTransition.dispose();
-        activeTransition = null;
-      }
-      if (precomputedTransition) {
-        precomputedTransition.dispose();
-        precomputedTransition = null;
+      window.clearTimeout(revealTimer);
+    };
+  }, [slideCount, syncOverlayBounds]);
+
+  // Automatic cycling with clean pause/resume on tab visibility changes.
+  useEffect(() => {
+    if (slideCount < 2) return;
+
+    scheduleNextAdvance(INITIAL_DISPLAY_DURATION_MS);
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        remainingMsRef.current = Math.max(
+          500,
+          nextTickDueRef.current - performance.now(),
+        );
+        pendingManualIndexRef.current = null;
+        clearScheduledTimers();
+      } else {
+        const resumeDelay = remainingMsRef.current ?? DISPLAY_DURATION_MS;
+        remainingMsRef.current = null;
+        scheduleNextAdvance(resumeDelay);
       }
     };
-  }, [slidesKey]);
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      pendingManualIndexRef.current = null;
+      clearScheduledTimers();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [clearScheduledTimers, scheduleNextAdvance, slideCount]);
 
   const fr = locale === "fr";
-  const safeIndex = activeIndex < slideList.length ? activeIndex : 0;
-  const current = slideList[safeIndex];
+  const safeCurrentIndex = currentIndex < slideCount ? currentIndex : 0;
 
   return (
     <section
-      aria-label={fr ? "Diaporama phare OSSZ Collections" : "OSSZ Collections Hero Slideshow"}
+      aria-label={
+        fr ? "Diaporama phare OSSZ Collections" : "OSSZ Collections Hero Slideshow"
+      }
       aria-roledescription="carousel"
+      data-current-index={safeCurrentIndex}
+      data-previous-index={previousIndex === null ? "" : previousIndex}
+      data-transition-type={transitionType}
+      data-transition-ms={TRANSITION_DURATION_MS}
       className="relative w-full overflow-hidden bg-[#000000]"
       style={{
         backgroundColor: "#000000",
@@ -561,44 +501,76 @@ export function HeroParticleSlideshow({
     >
       <h1 className="sr-only">OSSZ Collections</h1>
 
-      {/* Full-hero image & multi-effect vanishing canvas stage on solid #000000 */}
+      {/* Permanently mounted stacked image layers over solid #000000 */}
       <div
         ref={containerRef}
-        className="absolute inset-0 h-full w-full bg-[#000000]"
+        className="absolute inset-0 h-full w-full overflow-hidden bg-[#000000]"
         style={{ backgroundColor: "#000000" }}
       >
-        {/* Phase 1 crisp untouched original photograph (exact aspect ratio, centered on #000000) */}
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          ref={imgRef}
-          src={toCanvasSafeHeroUrl(current.src)}
-          alt={fr ? current.altFr : current.alt}
-          fetchPriority="high"
-          decoding="async"
-          draggable={false}
-          onLoad={handleImgLoad}
-          className="h-full w-full select-none object-contain object-center"
-          style={{ backgroundColor: "#000000" }}
-        />
+        {slideList.map((photo, idx) => {
+          const isCurrent = idx === safeCurrentIndex;
+          const isPrevious = previousIndex !== null && idx === previousIndex && !isCurrent;
+          const slideState = isCurrent ? "current" : isPrevious ? "previous" : "idle";
 
-        {/* Phase 3 GPU-composited HTML5 Canvas vanishing engine (strictly below hero UI) */}
-        <canvas
-          ref={canvasRef}
-          aria-hidden
-          className="pointer-events-none absolute inset-0 z-10 h-full w-full"
-          style={{
-            backgroundColor: "#000000",
-            opacity: canvasVisible ? 1 : 0,
-            visibility: canvasVisible ? "visible" : "hidden",
-            willChange: "opacity",
-          }}
-        />
+          // Preserve a slide's transition class while it is current OR previous;
+          // remove it only once the slide becomes idle behind both visible layers.
+          const appliedTransition =
+            isCurrent || isPrevious ? slideTransitions[idx] : undefined;
+
+          const layerClasses = [
+            "hero-slide-layer",
+            isCurrent
+              ? "hero-slide-layer--current"
+              : isPrevious
+                ? "hero-slide-layer--previous"
+                : "hero-slide-layer--idle",
+            appliedTransition ? `hero-slide-layer--enter-${appliedTransition}` : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+
+          const imgClasses = [
+            "hero-slide-img",
+            appliedTransition ? `hero-slide-img--enter-${appliedTransition}` : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+
+          return (
+            <div
+              key={photo.id}
+              aria-hidden={!isCurrent}
+              data-slide-index={idx}
+              data-slide-state={slideState}
+              data-slide-transition={appliedTransition ?? "initial"}
+              className={layerClasses}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                ref={(node) => {
+                  imgRefs.current[idx] = node;
+                }}
+                src={photo.src}
+                alt={fr ? photo.altFr : photo.alt}
+                loading="eager"
+                decoding="async"
+                fetchPriority={idx === 0 ? "high" : "auto"}
+                draggable={false}
+                onLoad={(event) => handleImageLoad(idx, event.currentTarget)}
+                onError={() => handleImageError(idx)}
+                className={imgClasses}
+              />
+            </div>
+          );
+        })}
       </div>
 
-      {/* Image-confined overlay: locks gradient, CTA buttons, and slide indicator strictly inside the displayed picture edges */}
+      {/* Image-confined overlay: locks gradient, CTA buttons, and slide indicators strictly inside the photo edges */}
       <div
         ref={overlayRef}
-        className={`pointer-events-none absolute z-20 flex flex-col items-center justify-end overflow-hidden text-center text-white transition-opacity duration-300 ${overlayReady ? "opacity-100" : "opacity-0"}`}
+        className={`pointer-events-none absolute z-20 flex flex-col items-center justify-end overflow-hidden text-center text-white transition-[opacity,width] duration-700 ${
+          overlayReady ? "opacity-100" : "opacity-0"
+        }`}
         style={{
           left: "50%",
           top: 0,
@@ -629,24 +601,41 @@ export function HeroParticleSlideshow({
             </Link>
           </div>
 
-          {slideList.length > 1 ? (
+          {slideCount > 1 ? (
             <div
-              className="mt-5 flex items-center gap-2"
+              className="pointer-events-auto mt-5 flex items-center gap-1"
+              role="group"
               aria-label={
                 fr
-                  ? `Image ${safeIndex + 1} sur ${slideList.length}`
-                  : `Slide ${safeIndex + 1} of ${slideList.length}`
+                  ? `Image ${safeCurrentIndex + 1} sur ${slideCount}`
+                  : `Slide ${safeCurrentIndex + 1} of ${slideCount}`
               }
             >
-              {slideList.map((photo, idx) => (
-                <span
-                  key={photo.id}
-                  aria-current={idx === safeIndex ? "true" : undefined}
-                  className={`block h-[2px] transition-all duration-300 ${
-                    idx === safeIndex ? "w-7 bg-white" : "w-3 bg-white/30"
-                  }`}
-                />
-              ))}
+              {slideList.map((photo, idx) => {
+                const isActive = idx === safeCurrentIndex;
+                return (
+                  <button
+                    key={photo.id}
+                    type="button"
+                    onClick={() => handleManualSelect(idx)}
+                    aria-current={isActive ? "true" : undefined}
+                    aria-label={
+                      fr
+                        ? `Afficher l'image ${idx + 1} sur ${slideCount}`
+                        : `Show slide ${idx + 1} of ${slideCount}`
+                    }
+                    className="group flex cursor-pointer items-center px-1 py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                  >
+                    <span
+                      className={`block h-[2px] transition-all duration-700 ${
+                        isActive
+                          ? "w-7 bg-white"
+                          : "w-3 bg-white/30 group-hover:bg-white/60"
+                      }`}
+                    />
+                  </button>
+                );
+              })}
             </div>
           ) : null}
         </div>

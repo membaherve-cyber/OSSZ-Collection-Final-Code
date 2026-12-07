@@ -268,6 +268,291 @@ body {
   }
 }
 
+/* Flicker-free stacked hero slideshow layers (slow, unhurried luxury cadence).
+   Every slide stays permanently mounted at inset: 0 on its own GPU layer.
+   - previousIndex sits at z-index: 1, opacity: 1 with its finished class frozen.
+   - currentIndex animates on top at z-index: 2 with fill-mode: both so the
+     final frame stays locked without removing classes or resetting transforms.
+   - Distinct per-transition backdrop keyframes ensure CSS animations always
+     re-trigger cleanly even on 2-slide decks when switching transition types. */
+.hero-slide-layer {
+  --hero-transition-ms: 4200ms;
+  --hero-fade-ease: cubic-bezier(0.42, 0, 0.28, 1);
+  --hero-motion-ease: cubic-bezier(0.28, 0.08, 0.22, 1);
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: #000000;
+  will-change: transform, opacity;
+  transform: scale(1) translate(0, 0) translateZ(0);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  pointer-events: none;
+}
+
+.hero-slide-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  background-color: #000000;
+  user-select: none;
+  -webkit-user-drag: none;
+  will-change: transform, opacity;
+  transform: scale(1) translate(0, 0) translateZ(0);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  pointer-events: none;
+}
+
+.hero-slide-layer--idle {
+  z-index: 0;
+  opacity: 0;
+}
+
+.hero-slide-layer--previous {
+  z-index: 1;
+  opacity: 1;
+}
+
+.hero-slide-layer--current {
+  z-index: 2;
+  opacity: 1;
+}
+
+@keyframes hero-layer-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes hero-layer-zoom-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes hero-layer-zoom-out {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes hero-layer-slide-left {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes hero-layer-slide-right {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes hero-layer-slide-up {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes hero-layer-slide-down {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes hero-layer-drift-left {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes hero-layer-drift-right {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes hero-layer-rise-zoom {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes hero-img-fade {
+  from {
+    opacity: 1;
+    transform: scale(1) translate(0, 0) translateZ(0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate(0, 0) translateZ(0);
+  }
+}
+
+@keyframes hero-img-zoom-in {
+  from {
+    opacity: 1;
+    transform: scale(0.91) translate(0, 0) translateZ(0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate(0, 0) translateZ(0);
+  }
+}
+
+@keyframes hero-img-zoom-out {
+  from {
+    opacity: 1;
+    transform: scale(1.09) translate(0, 0) translateZ(0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate(0, 0) translateZ(0);
+  }
+}
+
+@keyframes hero-img-slide-left {
+  from {
+    opacity: 1;
+    transform: scale(1) translate(7%, 0) translateZ(0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate(0%, 0) translateZ(0);
+  }
+}
+
+@keyframes hero-img-slide-right {
+  from {
+    opacity: 1;
+    transform: scale(1) translate(-7%, 0) translateZ(0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate(0%, 0) translateZ(0);
+  }
+}
+
+@keyframes hero-img-slide-up {
+  from {
+    opacity: 1;
+    transform: scale(1) translate(0, 5%) translateZ(0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate(0, 0%) translateZ(0);
+  }
+}
+
+@keyframes hero-img-slide-down {
+  from {
+    opacity: 1;
+    transform: scale(1) translate(0, -5%) translateZ(0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate(0, 0%) translateZ(0);
+  }
+}
+
+@keyframes hero-img-drift-left {
+  from {
+    opacity: 1;
+    transform: scale(1.06) translate(4%, 0) translateZ(0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate(0%, 0) translateZ(0);
+  }
+}
+
+@keyframes hero-img-drift-right {
+  from {
+    opacity: 1;
+    transform: scale(1.06) translate(-4%, 0) translateZ(0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate(0%, 0) translateZ(0);
+  }
+}
+
+@keyframes hero-img-rise-zoom {
+  from {
+    opacity: 1;
+    transform: scale(0.94) translate(0, 3.5%) translateZ(0);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translate(0, 0%) translateZ(0);
+  }
+}
+
+.hero-slide-layer--enter-fade {
+  animation: hero-layer-fade var(--hero-transition-ms) var(--hero-fade-ease) both;
+}
+.hero-slide-layer--enter-zoom-in {
+  animation: hero-layer-zoom-in var(--hero-transition-ms) var(--hero-fade-ease) both;
+}
+.hero-slide-layer--enter-zoom-out {
+  animation: hero-layer-zoom-out var(--hero-transition-ms) var(--hero-fade-ease) both;
+}
+.hero-slide-layer--enter-slide-left {
+  animation: hero-layer-slide-left var(--hero-transition-ms) var(--hero-fade-ease) both;
+}
+.hero-slide-layer--enter-slide-right {
+  animation: hero-layer-slide-right var(--hero-transition-ms) var(--hero-fade-ease) both;
+}
+.hero-slide-layer--enter-slide-up {
+  animation: hero-layer-slide-up var(--hero-transition-ms) var(--hero-fade-ease) both;
+}
+.hero-slide-layer--enter-slide-down {
+  animation: hero-layer-slide-down var(--hero-transition-ms) var(--hero-fade-ease) both;
+}
+.hero-slide-layer--enter-drift-left {
+  animation: hero-layer-drift-left var(--hero-transition-ms) var(--hero-fade-ease) both;
+}
+.hero-slide-layer--enter-drift-right {
+  animation: hero-layer-drift-right var(--hero-transition-ms) var(--hero-fade-ease) both;
+}
+.hero-slide-layer--enter-rise-zoom {
+  animation: hero-layer-rise-zoom var(--hero-transition-ms) var(--hero-fade-ease) both;
+}
+
+.hero-slide-img--enter-fade {
+  animation: hero-img-fade var(--hero-transition-ms) var(--hero-motion-ease) both;
+}
+.hero-slide-img--enter-zoom-in {
+  animation: hero-img-zoom-in var(--hero-transition-ms) var(--hero-motion-ease) both;
+}
+.hero-slide-img--enter-zoom-out {
+  animation: hero-img-zoom-out var(--hero-transition-ms) var(--hero-motion-ease) both;
+}
+.hero-slide-img--enter-slide-left {
+  animation: hero-img-slide-left var(--hero-transition-ms) var(--hero-motion-ease) both;
+}
+.hero-slide-img--enter-slide-right {
+  animation: hero-img-slide-right var(--hero-transition-ms) var(--hero-motion-ease) both;
+}
+.hero-slide-img--enter-slide-up {
+  animation: hero-img-slide-up var(--hero-transition-ms) var(--hero-motion-ease) both;
+}
+.hero-slide-img--enter-slide-down {
+  animation: hero-img-slide-down var(--hero-transition-ms) var(--hero-motion-ease) both;
+}
+.hero-slide-img--enter-drift-left {
+  animation: hero-img-drift-left var(--hero-transition-ms) var(--hero-motion-ease) both;
+}
+.hero-slide-img--enter-drift-right {
+  animation: hero-img-drift-right var(--hero-transition-ms) var(--hero-motion-ease) both;
+}
+.hero-slide-img--enter-rise-zoom {
+  animation: hero-img-rise-zoom var(--hero-transition-ms) var(--hero-motion-ease) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-slide-img--enter-fade,
+  .hero-slide-img--enter-zoom-in,
+  .hero-slide-img--enter-zoom-out,
+  .hero-slide-img--enter-slide-left,
+  .hero-slide-img--enter-slide-right,
+  .hero-slide-img--enter-slide-up,
+  .hero-slide-img--enter-slide-down,
+  .hero-slide-img--enter-drift-left,
+  .hero-slide-img--enter-drift-right,
+  .hero-slide-img--enter-rise-zoom {
+    animation: none;
+    transform: scale(1) translate(0, 0) translateZ(0);
+  }
+}
+
 /* Glossy search bar (shop page).
    Frosted glass: translucent panel, blur, inner sheen and a soft shadow. */
 .glossy-search {
