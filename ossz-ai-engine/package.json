@@ -1,0 +1,25 @@
+{
+  "name": "ossz-ai-engine",
+  "version": "1.0.0",
+  "description": "Independent, fault-tolerant multi-provider AI Engine & Conversational Platform for OSSZ Collection (Groq primary, Google Gemini secondary).",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --watch server.mjs",
+    "db:migrate": "node database/migrate.mjs",
+    "db:seed": "node database/seed.mjs",
+    "db:setup": "node database/migrate.mjs && node database/seed.mjs",
+    "worker:once": "node src/jobs/worker.mjs --once",
+    "worker": "node src/jobs/worker.mjs",
+    "test": "node tests/run-phase6-suite.mjs",
+    "check": "node -e \"import('node:fs').then(async fs=>{const path=await import('node:path');const {execFileSync}=await import('node:child_process');const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.name==='node_modules'?[]:e.isDirectory()?walk(path.join(d,e.name)):e.name.endsWith('.mjs')?[path.join(d,e.name)]:[]);const files=walk('.');for(const f of files)execFileSync(process.execPath,['--check',f]);console.log('Syntax OK:',files.length,'modules');})\""
+  },
+  "dependencies": {
+    "dotenv": "17.3.1",
+    "pg": "8.20.0"
+  }
+}
