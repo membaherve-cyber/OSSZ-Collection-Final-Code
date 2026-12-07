@@ -176,7 +176,254 @@ CREATE TABLE IF NOT EXISTS ai_knowledge_entries (
     FOREIGN KEY (client_app_id) REFERENCES ai_client_apps(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
--- Mirrors ai_conversations, ai_messages, ai_feedback, ai_instruction_profiles,
--- ai_key_rotation_events, ai_failover_events, ai_engine_settings,
--- ai_knowledge_documents, ai_knowledge_fallbacks, ai_request_logs, and ai_audit_logs
--- identically to database/schema.postgres.sql using CHAR(36) UUID primary keys.
+-- =============================================================================
+-- Section B — tables 8–18, mirroring database/schema.postgres.sql exactly.
+--
+-- Dialect translations applied throughout:
+--   UUID          -> CHAR(36)
+--   TIMESTAMPTZ   -> DATETIME
+--   JSONB         -> JSON
+--   BOOLEAN       -> TINYINT(1)
+--   CHECK (...)   -> ENUM(...)
+--   SERIAL        -> INT UNSIGNED AUTO_INCREMENT
+--   DESC index    -> plain index (MariaDB ignores/omits DESC sort directives)
+--   TEXT/JSON columns with a non-empty DEFAULT -> nullable, because MySQL 8.0
+--       and MariaDB 10.6 both reject DEFAULT on TEXT/LONGTEXT/JSON. The
+--       application layer treats NULL as '' / '{}' exactly as the PostgreSQL
+--       DEFAULT does, so semantics are preserved.
+-- =============================================================================
+
+-- 9. Engine Settings (key/value config editable from the Admin Dashboard)
+CREATE TABLE IF NOT EXISTS ai_engine_settings (
+    `key`          VARCHAR(100) NOT NULL PRIMARY KEY,
+    `value`        TEXT NULL,
+    value_type     ENUM('string', 'integer', 'float', 'boolean', 'json') NOT NULL DEFAULT 'string',
+    description    TEXT NULL,
+    updated_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+-- 10. Configurable System Instruction Profiles (versioned, zero business hardcoding)
+CREATE TABLE IF NOT EXISTS ai_instruction_profiles (
+    id                              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    client_app_id                   INT UNSIGNED NOT NULL,
+    name                            VARCHAR(140) NOT NULL,
+    version                         INT NOT NULL DEFAULT 1,
+    is_active                       TINYINT(1) NOT NULL DEFAULT 0,
+    personality                     TEXT NULL,
+    tone                            TEXT NULL,
+    response_length                 ENUM('concise', 'balanced', 'detailed') NOT NULL DEFAULT 'balanced',
+    max_response_tokens             INT NOT NULL DEFAULT 600,
+    language_behaviour              TEXT NULL,
+    business_instructions           TEXT NULL,
+    knowledge_retrieval_behaviour   TEXT NULL,
+    escalation_rules                TEXT NULL,
+    restricted_topics               TEXT NULL,
+    response_formatting             TEXT NULL,
+    updated_by                      INT UNSIGNED NULL,
+    created_at                      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at                      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (client_app_id) REFERENCES ai_client_apps(id) ON DELETE CASCADE,
+    FOREIGN KEY (updated_by) REFERENCES ai_admin_users(id) ON DELETE SET NULL,
+    INDEX idx_ai_instructions_active (client_app_id, is_active)
+) ENGINE=InnoDB;
+
+-- 11. Conversations & Visitor Sessions
+CREATE TABLE IF NOT EXISTS ai_conversations (
+    id                      CHAR(36) NOT NULL PRIMARY KEY,
+    client_app_id           INT UNSIGNED NOT NULL,
+    session_token_hash      VARCHAR(128) NOT NULL DEFAULT '',
+    external_customer_id    VARCHAR(120) NOT NULL DEFAULT '',
+    visitor_type            ENUM('anonymous', 'authenticated') NOT NULL DEFAULT 'anonymous',
+    visitor_metadata        JSON NULL,
+    title                   VARCHAR(200) NOT NULL DEFAULT '',
+    language                VARCHAR(10) NOT NULL DEFAULT 'en',
+    preferred_language      VARCHAR(10) NULL,
+    status                  ENUM('active', 'restarted', 'escalated', 'closed', 'expired', 'deleted') NOT NULL DEFAULT 'active',
+    summary                 TEXT NULL,
+    summary_message_count   INT NOT NULL DEFAULT 0,
+    working_memory          JSON NULL,
+    message_count           INT NOT NULL DEFAULT 0,
+    last_provider           VARCHAR(40) NOT NULL DEFAULT '',
+    last_model              VARCHAR(160) NOT NULL DEFAULT '',
+    escalated_at            DATETIME NULL,
+    escalation_reason       VARCHAR(500) NOT NULL DEFAULT '',
+    escalation_summary      TEXT NULL,
+    parent_conversation_id  CHAR(36) NULL,
+    last_message_at         DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at              DATETIME NOT NULL,
+    deleted_at              DATETIME NULL,
+    created_at              DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at              DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (client_app_id) REFERENCES ai_client_apps(id) ON DELETE CASCADE,
+    FOREIGN KEY (parent_conversation_id) REFERENCES ai_conversations(id) ON DELETE SET NULL,
+    INDEX idx_ai_conv_session (client_app_id, session_token_hash, status),
+    INDEX idx_ai_conv_customer (client_app_id, external_customer_id, status),
+    INDEX idx_ai_conv_expires (expires_at, status)
+) ENGINE=InnoDB;
+
+-- 12. Conversation Messages
+CREATE TABLE IF NOT EXISTS ai_messages (
+    id                  INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    conversation_id     CHAR(36) NOT NULL,
+    request_id          VARCHAR(64) NOT NULL DEFAULT '',
+    role                ENUM('system', 'user', 'assistant') NOT NULL,
+    content             LONGTEXT NOT NULL,
+    language            VARCHAR(10) NOT NULL DEFAULT 'en',
+    provider_code       VARCHAR(40) NOT NULL DEFAULT '',
+    model_identifier    VARCHAR(160) NOT NULL DEFAULT '',
+    api_key_id          INT UNSIGNED NULL,
+    input_tokens        INT NOT NULL DEFAULT 0,
+    output_tokens       INT NOT NULL DEFAULT 0,
+    latency_ms          INT NOT NULL DEFAULT 0,
+    finish_reason       VARCHAR(40) NOT NULL DEFAULT '',
+    knowledge_sources   JSON NULL,
+    failover_used       TINYINT(1) NOT NULL DEFAULT 0,
+    is_fallback_reply   TINYINT(1) NOT NULL DEFAULT 0,
+    is_summarized       TINYINT(1) NOT NULL DEFAULT 0,
+    created_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (conversation_id) REFERENCES ai_conversations(id) ON DELETE CASCADE,
+    FOREIGN KEY (api_key_id) REFERENCES ai_api_keys(id) ON DELETE SET NULL,
+    INDEX idx_ai_msg_conv (conversation_id, id)
+) ENGINE=InnoDB;
+
+-- 13. Conversation & Message Feedback
+CREATE TABLE IF NOT EXISTS ai_feedback (
+    id                  INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    conversation_id     CHAR(36) NOT NULL,
+    message_id          INT UNSIGNED NULL,
+    rating              ENUM('positive', 'negative', '1', '2', '3', '4', '5') NOT NULL,
+    tags                JSON NULL,
+    comment             TEXT NULL,
+    provider_code       VARCHAR(40) NOT NULL DEFAULT '',
+    model_identifier    VARCHAR(160) NOT NULL DEFAULT '',
+    created_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (conversation_id) REFERENCES ai_conversations(id) ON DELETE CASCADE,
+    FOREIGN KEY (message_id) REFERENCES ai_messages(id) ON DELETE SET NULL,
+    INDEX idx_ai_feedback_conv (conversation_id)
+) ENGINE=InnoDB;
+
+-- 14. Knowledge Base Documents (uploaded files outside the public webroot)
+CREATE TABLE IF NOT EXISTS ai_knowledge_documents (
+    id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    client_app_id   INT UNSIGNED NOT NULL,
+    category_slug   VARCHAR(40) NOT NULL DEFAULT 'document',
+    original_name   VARCHAR(220) NOT NULL,
+    stored_path     TEXT NULL,
+    mime_type       VARCHAR(120) NOT NULL DEFAULT 'text/plain',
+    file_size       INT NOT NULL DEFAULT 0,
+    sha256_hash     VARCHAR(64) NOT NULL,
+    locale          VARCHAR(10) NOT NULL DEFAULT 'both',
+    parse_status    ENUM('pending', 'indexed', 'failed') NOT NULL DEFAULT 'pending',
+    chunk_count     INT NOT NULL DEFAULT 0,
+    error_message   TEXT NULL,
+    uploaded_by     INT UNSIGNED NULL,
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (client_app_id) REFERENCES ai_client_apps(id) ON DELETE CASCADE,
+    FOREIGN KEY (uploaded_by) REFERENCES ai_admin_users(id) ON DELETE SET NULL,
+    INDEX idx_ai_kb_docs_app (client_app_id, parse_status)
+) ENGINE=InnoDB;
+
+-- 15b. Knowledge entries -> documents (FK omitted above so this file stays
+--      definition-ordered; added once ai_knowledge_documents exists)
+ALTER TABLE ai_knowledge_entries
+    ADD CONSTRAINT fk_ai_kb_entries_document
+    FOREIGN KEY (document_id) REFERENCES ai_knowledge_documents(id) ON DELETE CASCADE;
+
+-- 16. Knowledge Fallback Responses & Unanswered Gaps
+CREATE TABLE IF NOT EXISTS ai_knowledge_fallbacks (
+    id                  INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    client_app_id       INT UNSIGNED NOT NULL,
+    intent_key          VARCHAR(60) NOT NULL DEFAULT 'default',
+    locale              VARCHAR(10) NOT NULL DEFAULT 'en',
+    message             LONGTEXT NOT NULL,
+    suggest_escalation  TINYINT(1) NOT NULL DEFAULT 1,
+    is_active           TINYINT(1) NOT NULL DEFAULT 1,
+    updated_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_ai_kb_fallback (client_app_id, intent_key, locale),
+    FOREIGN KEY (client_app_id) REFERENCES ai_client_apps(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- 7. Provider API Key Rotation Events
+CREATE TABLE IF NOT EXISTS ai_key_rotation_events (
+    id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    request_id      VARCHAR(64) NOT NULL,
+    provider_code   VARCHAR(40) NOT NULL,
+    from_key_id     INT UNSIGNED NULL,
+    from_key_label  VARCHAR(120) NOT NULL DEFAULT '',
+    to_key_id       INT UNSIGNED NULL,
+    to_key_label    VARCHAR(120) NOT NULL DEFAULT '',
+    reason_class    VARCHAR(40) NOT NULL,
+    http_status     INT NULL,
+    cooldown_sec    INT NULL,
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (from_key_id) REFERENCES ai_api_keys(id) ON DELETE SET NULL,
+    FOREIGN KEY (to_key_id) REFERENCES ai_api_keys(id) ON DELETE SET NULL,
+    INDEX idx_ai_key_rot_created (created_at)
+) ENGINE=InnoDB;
+
+-- 8. Provider Failover & Circuit Breaker Audit Events
+CREATE TABLE IF NOT EXISTS ai_failover_events (
+    id                      INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    request_id              VARCHAR(64) NOT NULL,
+    event_type              ENUM('provider_failover', 'model_fallback', 'circuit_opened', 'circuit_half_open', 'circuit_closed', 'provider_recovered') NOT NULL,
+    from_provider           VARCHAR(40) NOT NULL DEFAULT '',
+    from_model              VARCHAR(160) NOT NULL DEFAULT '',
+    to_provider             VARCHAR(40) NOT NULL DEFAULT '',
+    to_model                VARCHAR(160) NOT NULL DEFAULT '',
+    trigger_error_class     VARCHAR(40) NOT NULL DEFAULT '',
+    http_status             INT NULL,
+    key_alias               VARCHAR(120) NOT NULL DEFAULT '',
+    circuit_state_before    VARCHAR(16) NOT NULL DEFAULT '',
+    circuit_state_after     VARCHAR(16) NOT NULL DEFAULT '',
+    latency_ms              INT NULL,
+    detail                  TEXT NULL,
+    created_at              DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_ai_failover_created (created_at)
+) ENGINE=InnoDB;
+
+-- 17. Request Usage & Error Logs (redacted, full telemetry)
+CREATE TABLE IF NOT EXISTS ai_request_logs (
+    id                  INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    request_id          VARCHAR(64) NOT NULL,
+    client_app_id       INT UNSIGNED NULL,
+    conversation_id     CHAR(36) NULL,
+    endpoint            VARCHAR(120) NOT NULL,
+    provider_code       VARCHAR(40) NOT NULL DEFAULT '',
+    model_identifier    VARCHAR(160) NOT NULL DEFAULT '',
+    api_key_id          INT UNSIGNED NULL,
+    api_key_alias       VARCHAR(120) NOT NULL DEFAULT '',
+    attempt_number      INT NOT NULL DEFAULT 1,
+    success             TINYINT(1) NOT NULL DEFAULT 0,
+    http_status         INT NULL,
+    error_class         VARCHAR(40) NOT NULL DEFAULT '',
+    error_message       TEXT NULL,
+    input_tokens        INT NOT NULL DEFAULT 0,
+    output_tokens       INT NOT NULL DEFAULT 0,
+    latency_ms          INT NOT NULL DEFAULT 0,
+    failover_from       VARCHAR(40) NOT NULL DEFAULT '',
+    created_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (client_app_id) REFERENCES ai_client_apps(id) ON DELETE SET NULL,
+    FOREIGN KEY (conversation_id) REFERENCES ai_conversations(id) ON DELETE SET NULL,
+    FOREIGN KEY (api_key_id) REFERENCES ai_api_keys(id) ON DELETE SET NULL,
+    INDEX idx_ai_req_logs_created (created_at),
+    INDEX idx_ai_req_logs_provider (provider_code, success, created_at),
+    INDEX idx_ai_req_logs_reqid (request_id)
+) ENGINE=InnoDB;
+
+-- 18. Security & Administrative Audit Logs
+CREATE TABLE IF NOT EXISTS ai_audit_logs (
+    id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    request_id      VARCHAR(64) NOT NULL DEFAULT '',
+    actor_type      ENUM('admin', 'client_api', 'system', 'anonymous') NOT NULL DEFAULT 'admin',
+    actor_id        VARCHAR(120) NOT NULL DEFAULT '',
+    actor_label     VARCHAR(190) NOT NULL DEFAULT '',
+    action          VARCHAR(100) NOT NULL,
+    resource_type   VARCHAR(60) NOT NULL DEFAULT '',
+    resource_id     VARCHAR(100) NOT NULL DEFAULT '',
+    ip_address      VARCHAR(64) NOT NULL DEFAULT '',
+    detail          JSON NULL,
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_ai_audit_created (created_at),
+    INDEX idx_ai_audit_action (action, created_at)
+) ENGINE=InnoDB;
