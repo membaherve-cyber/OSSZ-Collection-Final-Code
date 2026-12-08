@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { aiConversations } from "@/db/schema";
 import { getCurrentUser, getGuestId, type SessionUser } from "@/lib/auth";
 import { buildSystemPrompt, fallbackReply, deriveState } from "@/lib/concierge-tools";
+import { callEngine } from "@/lib/concierge-engine";
 import { checkRateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
@@ -144,6 +145,24 @@ export async function POST(request: Request) {
   if (kb.reply.includes("CARD_START:")) {
     await persistTranscript(history, kb, user, sessionId);
     return NextResponse.json({ reply: kb.reply, escalated: kb.escalated });
+  }
+
+  // Phase 7 — independent AI engine (REST API v1). Fail-open by design: when the
+  // engine is disabled, unreachable, slow, or returns anything unexpected,
+  // callEngine() resolves to null and execution continues down the pre-existing
+  // Gemini + knowledge-base path, so the customer-facing concierge behaves
+  // exactly as it did before integration. Provider switching (Groq ↔ Gemini ↔
+  // future providers) happens entirely inside the engine and never touches this
+  // route, the frontend, or the site's design.
+  const engineOutcome = await callEngine({ message: last.content, locale, sessionId });
+  if (engineOutcome) {
+    await persistTranscriptRaw(
+      [...history, { role: "assistant" as const, content: engineOutcome.reply }],
+      user,
+      sessionId,
+      { reply: engineOutcome.reply, escalated: engineOutcome.escalated },
+    );
+    return NextResponse.json({ reply: engineOutcome.reply, escalated: engineOutcome.escalated });
   }
 
   const outcome = await (async (): Promise<Outcome> => {
