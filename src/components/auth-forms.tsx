@@ -63,10 +63,22 @@ function safeTarget(rawNext: string, role?: string): string {
   return isStaff ? "/admin" : "/account";
 }
 
-export function LoginForm({ next }: { next: string }) {
+function GoogleMark() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+      <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+      <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+      <path fill="#FBBC05" d="M5.84 14.1a7.2 7.2 0 0 1 0-4.2V7.06H2.18A11 11 0 0 0 1 12c0 1.77.43 3.45 1.18 4.94l3.66-2.84z"/>
+      <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15A11.94 11.94 0 0 0 2.18 7.06l3.66 2.84C6.71 7.31 9.14 5.38 12 5.38z"/>
+    </svg>
+  );
+}
+
+export function LoginForm({ next, googleConfigured = true, initialError = "" }: { next: string; googleConfigured?: boolean; initialError?: string }) {
   const [pending, setPending] = useState(false);
   const [resuming, setResuming] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(initialError);
+  const [googleNotice, setGoogleNotice] = useState(false);
   const [showNewTab, setShowNewTab] = useState(false);
 
   // If the user reloaded a protected route (e.g. /admin) inside a cookie-blocked
@@ -211,16 +223,23 @@ export function LoginForm({ next }: { next: string }) {
       <p className="text-center text-xs text-muted">
         <Link href="/forgot-password" className="text-accent link-underline">Forgotten your password?</Link>
       </p>
-      {process.env.NEXT_PUBLIC_GOOGLE_OAUTH_ENABLED === "1" ? (
-        <>
-          <div className="flex items-center gap-3 text-[10px] uppercase tracking-widest text-muted">
-            <span className="h-px flex-1 bg-line" /> or <span className="h-px flex-1 bg-line" />
-          </div>
-          <a href="/api/auth/google" className="btn btn-secondary w-full inline-flex items-center justify-center gap-2 !py-3">
-            <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.1a7.2 7.2 0 0 1 0-4.2V7.06H2.18A11 11 0 0 0 1 12c0 1.77.43 3.45 1.18 4.94l3.66-2.84z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15A11.94 11.94 0 0 0 2.18 7.06l3.66 2.84C6.71 7.31 9.14 5.38 12 5.38z"/></svg>
-            Continue with Google
-          </a>
-        </>
+      <div className="flex items-center gap-3 text-[10px] uppercase tracking-widest text-muted">
+        <span className="h-px flex-1 bg-line" /> or <span className="h-px flex-1 bg-line" />
+      </div>
+      {googleConfigured ? (
+        <a href="/api/auth/google" className="btn btn-secondary w-full inline-flex items-center justify-center gap-2 !py-3">
+          <GoogleMark /> Continue with Google
+        </a>
+      ) : (
+        <button type="button" onClick={() => setGoogleNotice(true)} className="btn btn-secondary w-full inline-flex items-center justify-center gap-2 !py-3">
+          <GoogleMark /> Continue with Google
+        </button>
+      )}
+      {googleNotice ? (
+        <p className="text-center text-xs text-amber-800">
+          Google sign-in is not enabled on this server yet. Add <code>GOOGLE_CLIENT_ID</code> and{" "}
+          <code>GOOGLE_CLIENT_SECRET</code> to the server environment — then it appears here automatically.
+        </p>
       ) : null}
       <p className="text-center text-xs text-muted">
         New here? <Link href="/register" className="text-accent link-underline">Create an account</Link>
@@ -229,11 +248,12 @@ export function LoginForm({ next }: { next: string }) {
   );
 }
 
-export function RegisterForm({ next }: { next: string }) {
+export function RegisterForm({ next, googleConfigured = true }: { next: string; googleConfigured?: boolean }) {
   const [tab, setTab] = useState<"email" | "whatsapp" | "google">("email");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const googleEnabled = process.env.NEXT_PUBLIC_GOOGLE_OAUTH_ENABLED === "1";
+  const [googleNotice, setGoogleNotice] = useState(false);
+  const googleEnabled = googleConfigured;
 
   async function submit(event: FormEvent<HTMLFormElement>, method: "email" | "whatsapp") {
     event.preventDefault();
@@ -295,18 +315,21 @@ export function RegisterForm({ next }: { next: string }) {
         Sign in with your Google account. We only receive your name and verified email address — no
         password required.
       </p>
-      <a href="/api/auth/google" className="btn btn-secondary w-full inline-flex items-center justify-center gap-3">
-        <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
-          <path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.4 5.8 29.5 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.2-.1-2.5-.4-3.9z"/>
-          <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.6 15.6 18.9 12 24 12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.4 5.8 29.5 4 24 4c-7.7 0-14.4 4.4-17.7 10.7z"/>
-          <path fill="#4CAF50" d="M24 44c5.5 0 10.3-1.8 14.3-4.9l-6.6-5.4c-2.1 1.6-4.9 2.6-7.7 2.6-5.2 0-9.7-3.3-11.3-8l-6.6 5.1C9.3 39.6 16 44 24 44z"/>
-          <path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.1-4 5.7l6.6 5.4c-.5.4 6.1-4.5 6.1-14.7 0-1.2-.1-2.5-.4-3.9z"/>
-        </svg>
-        Continue with Google
-      </a>
-      <p className="text-center text-xs text-muted">
-        Already with us? <Link href="/login" className="text-accent link-underline">Sign in</Link>
-      </p>
+      {googleEnabled ? (
+        <a href="/api/auth/google" className="btn btn-secondary w-full inline-flex items-center justify-center gap-3">
+          <GoogleMark /> Continue with Google
+        </a>
+      ) : (
+        <button type="button" onClick={() => setGoogleNotice(true)} className="btn btn-secondary w-full inline-flex items-center justify-center gap-3">
+          <GoogleMark /> Continue with Google
+        </button>
+      )}
+      {googleNotice ? (
+        <p className="text-xs text-amber-800">
+          Google sign-in is not enabled on this server yet. Add <code>GOOGLE_CLIENT_ID</code> and{" "}
+          <code>GOOGLE_CLIENT_SECRET</code> to the server environment — then it appears here automatically.
+        </p>
+      ) : null}
     </div>
   );
 
@@ -378,7 +401,6 @@ export function RegisterForm({ next }: { next: string }) {
             className={`flex-1 rounded-sm px-3 py-2 uppercase tracking-wide transition-colors ${
               tab === t ? "bg-ink text-white" : "text-muted hover:text-ink"
             }`}
-            disabled={t === "google" && !googleEnabled}
             aria-pressed={tab === t}
           >
             {t === "email" ? "Email" : t === "whatsapp" ? "WhatsApp" : "Google"}

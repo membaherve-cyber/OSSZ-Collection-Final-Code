@@ -10,6 +10,9 @@ export default async function RegisterPage({
 }) {
   const params = await searchParams;
   const next = typeof params.next === "string" ? params.next : "/account";
+  const googleConfigured = Boolean(
+    (process.env.GOOGLE_CLIENT_ID ?? "").trim() && (process.env.GOOGLE_CLIENT_SECRET ?? "").trim(),
+  );
   return (
     <div className="wrap max-w-md py-20">
       <p className="eyebrow">Join us</p>
@@ -18,7 +21,7 @@ export default async function RegisterPage({
         Saved addresses, one-tap repeat checkout, a wishlist and your appointment history.
       </p>
       <div className="mt-8">
-        <RegisterForm next={next} />
+        <RegisterForm next={next} googleConfigured={googleConfigured} />
       </div>
     </div>
   );
