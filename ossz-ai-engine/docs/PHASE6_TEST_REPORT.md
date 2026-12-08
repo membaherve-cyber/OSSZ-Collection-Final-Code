@@ -5,7 +5,7 @@
 - **Runtime:** Node.js `v22.23.4` · PostgreSQL `15.19` (`ossz_ai_engine` dedicated database)
 - **OSSZ Virtual Concierge Status:** **UNTOUCHED / NOT CONNECTED** (strictly isolated per Part 4 §11–14)
 - **Overall Automated Result:** **`20 PASS` · `2 NOT TESTED` · `0 FAIL` · `0 PARTIAL`**
-- **Scope Gate:** **PHASES 1–6 ONLY.** Phase 7 (OSSZ concierge integration) and Phase 8 (deployment) are **NOT EXECUTED** — held for explicit authorization.
+- **Scope Gate:** **PHASES 1–6 ONLY** at time of report. Phase 7 (OSSZ concierge integration) was **subsequently authorized and executed** (commit `dac842b`, verified 2026-12-08) and Phase 8 file staging was completed over FTPS; the Phase 8 process start remains manual.
 
 ---
 
@@ -91,7 +91,7 @@ See [`docs/DEPLOYMENT_GUIDE.md`](./DEPLOYMENT_GUIDE.md). Production deployment (
 
 - **Architecture, Reliability, Failover, Conversational Engine, KB, Admin UI & Security:** **READY (Conditional)** — `20/20` executable automated tests pass with `0` failures and all three discovered defects resolved.
 - **Live External Provider Gate:** **PENDING LIVE CREDENTIAL VERIFICATION (`A3` & `B2`)** — Must execute real Groq and Gemini key connection tests & model availability verification with production API keys before switching live storefront customers onto the engine.
-- **Authorization Status:** **STOPPED AFTER PHASE 6.** Existing OSSZ Collection storefront and virtual concierge remain completely unmodified. Awaiting explicit authorization to proceed with **Phase 7 (OSSZ Virtual Concierge Integration)** and/or **Phase 8 (Independent Deployment)**.
+- **Authorization Status:** Report accepted 2026-12-08; **Phase 7 authorized and executed** (feature-flagged, fail-open integration; storefront UI, business modules and database unchanged). **Phase 8** authorized for file staging (200/200 files verified on `~/ossz-ai-engine`); process start, `.env` and DB migration handed to the operator as manual steps. **A3/B2 remain NOT TESTED by explicit decision (credentials skipped).**
 
 ### Acceptance Criteria Checklist (Part 4 §15)
 
