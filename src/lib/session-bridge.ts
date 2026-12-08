@@ -4,6 +4,15 @@ export const SESSION_HEADER_NAME = "x-ossz-session";
 export const SESSION_QUERY_PARAM = "_os";
 export const SKIP_SESSION_HEADER = "x-ossz-skip-session";
 
+/**
+ * The `?_os=` URL transport leaks signed session tokens into browser history,
+ * server access logs and Referer headers. It is OPT-IN for the embedded-preview
+ * use case only (`NEXT_PUBLIC_ALLOW_QUERY_SESSION_TOKEN=1`). Everywhere else the
+ * header bridge (`x-ossz-session`) or plain HttpOnly cookies are used.
+ */
+export const QUERY_TRANSPORT_ENABLED =
+  process.env.NEXT_PUBLIC_ALLOW_QUERY_SESSION_TOKEN === "1";
+
 const TOKEN_RE = /^\d+\.[a-f0-9]{16}\.[a-f0-9]{32}$/i;
 const PROTECTED_PATH_RE = /^\/(admin|account)(\/|$)/;
 const STATIC_PATH_RE =
@@ -90,6 +99,18 @@ export function clearFallbackSession() {
 }
 
 export function appendSessionParam(pathOrUrl: string, token: string): string {
+  if (!QUERY_TRANSPORT_ENABLED) {
+    // Never place signed tokens in URLs unless explicitly enabled.
+    try {
+      const w = win();
+      const base = w ? w.location.origin : "http://localhost:3000";
+      const parsed = new URL(pathOrUrl, base);
+      parsed.searchParams.delete(SESSION_QUERY_PARAM);
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    } catch {
+      return pathOrUrl;
+    }
+  }
   const w = win();
   const base = w ? w.location.origin : "http://localhost:3000";
   const parsed = new URL(pathOrUrl, base);
@@ -115,6 +136,12 @@ export function captureTokenFromCurrentUrl(): string | null {
     const current = new URL(w.location.href);
     const param = current.searchParams.get(SESSION_QUERY_PARAM)?.trim();
     if (!param) return null;
+    if (!QUERY_TRANSPORT_ENABLED) {
+      current.searchParams.delete(SESSION_QUERY_PARAM);
+      const clean = `${current.pathname}${current.search}${current.hash}`;
+      w.history.replaceState(w.history.state, "", clean);
+      return null;
+    }
     if (isValidTokenShape(param)) {
       setFallbackSession(param);
     }
@@ -190,7 +217,7 @@ export function installSessionFetchBridge() {
     }
 
     let appendedQuery = false;
-    if (!parsed.searchParams.has(SESSION_QUERY_PARAM)) {
+    if (QUERY_TRANSPORT_ENABLED && !parsed.searchParams.has(SESSION_QUERY_PARAM)) {
       parsed.searchParams.set(SESSION_QUERY_PARAM, token);
       appendedQuery = true;
     }
@@ -293,6 +320,7 @@ export function installSessionClickBridge() {
         ) {
           return;
         }
+        if (!QUERY_TRANSPORT_ENABLED) return; // plain navigation; same-site cookies apply
         event.preventDefault();
         event.stopPropagation();
         parsed.searchParams.set(SESSION_QUERY_PARAM, token);
@@ -315,6 +343,8 @@ export function installSessionClickBridge() {
  *      even before hydration completes.
  */
 export const SESSION_BRIDGE_INLINE_SCRIPT = `
+var QT = ${QUERY_TRANSPORT_ENABLED};
+
 (function(){
   if (typeof window === "undefined") return;
   var KEY = "ossz_session_fb";
@@ -350,7 +380,7 @@ export const SESSION_BRIDGE_INLINE_SCRIPT = `
     var qp = cur.searchParams.get(Q);
     if (qp) {
       qp = qp.trim();
-      if (RE.test(qp)) saveTok(qp);
+      if (QT && RE.test(qp)) saveTok(qp);
       cur.searchParams.delete(Q);
       window.history.replaceState(window.history.state, "", cur.pathname + cur.search + cur.hash);
     }
@@ -380,7 +410,7 @@ export const SESSION_BRIDGE_INLINE_SCRIPT = `
       if (!tok) return orig(input, init);
       if (!h.has(HDR)) h.set(HDR, tok);
       var added = false;
-      if (!parsed.searchParams.has(Q)) {
+      if (QT && !parsed.searchParams.has(Q)) {
         parsed.searchParams.set(Q, tok);
         added = true;
       }
@@ -442,6 +472,7 @@ export const SESSION_BRIDGE_INLINE_SCRIPT = `
       }
       if (PROT.test(u.pathname)) {
         if (u.pathname === window.location.pathname && u.search === window.location.search && u.hash) return;
+        if (!QT) return;
         ev.preventDefault();
         ev.stopPropagation();
         u.searchParams.set(Q, tok);

@@ -33,6 +33,7 @@ export async function generateMetadata({
       description: data.product.description,
       images: data.images[0] ? [data.images[0].url] : [],
     },
+    alternates: { canonical: `https://osszcollections.cm/product/${slug}` },
   };
 }
 

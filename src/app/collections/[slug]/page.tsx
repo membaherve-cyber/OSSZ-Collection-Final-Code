@@ -16,7 +16,13 @@ export const dynamic = "force-dynamic";
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
   const row = (await db.select().from(collections).where(eq(collections.slug, slug)).limit(1))[0];
-  return row ? { title: row.name, description: row.description } : { title: "Collection" };
+  return row
+    ? {
+        title: row.name,
+        description: row.description,
+        alternates: { canonical: `https://osszcollections.cm/collections/${slug}` },
+      }
+    : { title: "Collection" };
 }
 
 export default async function CollectionPage({ params }: { params: Promise<{ slug: string }> }) {

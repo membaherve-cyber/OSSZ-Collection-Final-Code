@@ -35,7 +35,13 @@ export function proxy(request: NextRequest) {
 
   if (process.env.COOKIE_CROSS_SITE !== "0") {
     const headerToken = request.headers.get(SESSION_HEADER)?.trim() || null;
-    const queryToken = request.nextUrl.searchParams.get(SESSION_QUERY)?.trim() || null;
+    // The `?_os=` URL transport leaks signed session tokens into browser history,
+    // access logs and Referer headers. It is now OPT-IN: only forwarded when
+    // ALLOW_QUERY_SESSION_TOKEN=1 is set for the embedded-preview use case.
+    const queryEnabled = process.env.ALLOW_QUERY_SESSION_TOKEN === "1";
+    const queryToken = queryEnabled
+      ? request.nextUrl.searchParams.get(SESSION_QUERY)?.trim() || null
+      : null;
 
     const validHeader = headerToken && TOKEN_PATTERN.test(headerToken) ? headerToken : null;
     const validQuery = queryToken && TOKEN_PATTERN.test(queryToken) ? queryToken : null;

@@ -63,6 +63,12 @@ export const metadata: Metadata = {
     type: "website",
     locale: "en_GB",
   },
+  twitter: {
+    card: "summary_large_image",
+    title: "OSSZ Collections",
+    description: "Contemporary fashion house rooted in Douala, Cameroon.",
+    images: ["https://osszcollections.cm/catalogue/editorial-hero.jpg"],
+  },
 };
 
 export default async function RootLayout({ children }: { children: ReactNode }) {

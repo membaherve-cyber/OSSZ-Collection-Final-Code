@@ -15,7 +15,13 @@ export const dynamic = "force-dynamic";
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
   const post = (await db.select().from(journalPosts).where(eq(journalPosts.slug, slug)).limit(1))[0];
-  return post ? { title: post.title, description: post.excerpt } : { title: "Journal" };
+  return post
+    ? {
+        title: post.title,
+        description: post.excerpt,
+        alternates: { canonical: `https://osszcollections.cm/journal/${slug}` },
+      }
+    : { title: "Journal" };
 }
 
 export default async function JournalPostPage({ params }: { params: Promise<{ slug: string }> }) {

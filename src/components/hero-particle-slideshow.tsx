@@ -546,20 +546,25 @@ function HeroSlideshowStage({
               className={layerClasses}
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                ref={(node) => {
-                  imgRefs.current[idx] = node;
-                }}
-                src={photo.src}
-                alt={fr ? photo.altFr : photo.alt}
-                loading="eager"
-                decoding="async"
-                fetchPriority={idx === 0 ? "high" : "auto"}
-                draggable={false}
-                onLoad={(event) => handleImageLoad(idx, event.currentTarget)}
-                onError={() => handleImageError(idx)}
-                className={imgClasses}
-              />
+              <picture className="contents">
+                {photo.src.startsWith("/hero/optimized/") && photo.src.endsWith(".webp") ? (
+                  <source srcSet={photo.src.replace(/\.webp$/, ".avif")} type="image/avif" />
+                ) : null}
+                <img
+                  ref={(node) => {
+                    imgRefs.current[idx] = node;
+                  }}
+                  src={photo.src}
+                  alt={fr ? photo.altFr : photo.alt}
+                  loading="eager"
+                  decoding="async"
+                  fetchPriority={idx === 0 ? "high" : "auto"}
+                  draggable={false}
+                  onLoad={(event) => handleImageLoad(idx, event.currentTarget)}
+                  onError={() => handleImageError(idx)}
+                  className={imgClasses}
+                />
+              </picture>
             </div>
           );
         })}

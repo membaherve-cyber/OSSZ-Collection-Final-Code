@@ -50,13 +50,12 @@ let warnedMissingSecret = false;
 function getSecret(): string {
   if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
   if (process.env.NODE_ENV === "production") {
-    if (!warnedMissingSecret) {
-      warnedMissingSecret = true;
-      console.warn(
-        "[ossz] SESSION_SECRET is not set — set it in your host's environment variables. Falling back to an insecure default.",
-      );
-    }
-    return "ossz-collections-douala-INSECURE-set-SESSION_SECRET";
+    // Fail closed in production: a missing SESSION_SECRET would silently make
+    // every signed session forgeable. Refuse to issue/verify sessions instead.
+    throw new Error(
+      "SESSION_SECRET is not set. Refusing to start session handling with the insecure built-in default. " +
+        "Set SESSION_SECRET in your host's environment variables (generate with `openssl rand -hex 32`).",
+    );
   }
   return "ossz-collections-douala-dev-secret";
 }
