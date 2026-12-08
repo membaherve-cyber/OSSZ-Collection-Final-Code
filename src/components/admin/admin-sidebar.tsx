@@ -9,6 +9,7 @@ import {
   Boxes,
   Calendar,
   ExternalLink,
+  HardDrive,
   FolderOpen,
   Images,
   Layers,
@@ -80,6 +81,8 @@ function NavIcon({ href, active }: { href: string; active: boolean }) {
       return <Settings className={cls} strokeWidth={sw} aria-hidden />;
     case "/admin/staff":
       return <ShieldCheck className={cls} strokeWidth={sw} aria-hidden />;
+    case "/admin/hosting-health":
+      return <HardDrive className={cls} strokeWidth={sw} aria-hidden />;
     default:
       return <LayoutDashboard className={cls} strokeWidth={sw} aria-hidden />;
   }

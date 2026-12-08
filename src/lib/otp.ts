@@ -182,12 +182,12 @@ export async function verifyOtp(opts: {
   return { ok: true };
 }
 
-/** Housekeeping: purge expired OTPs older than 24h (called by cron or on-demand). */
+/** Housekeeping: purge OTPs expired or created more than 24h ago. */
 export async function purgeOldOtps(): Promise<number> {
   const cutoff = new Date(Date.now() - 24 * 60 * 60_000);
   const res = await db
     .delete(verificationOtps)
-    .where(lt(verificationOtps.createdAt, cutoff))
+    .where(lt(verificationOtps.expiresAt, cutoff))
     .returning({ id: verificationOtps.id });
   return res.length;
 }

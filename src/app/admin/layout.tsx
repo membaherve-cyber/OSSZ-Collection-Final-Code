@@ -56,6 +56,7 @@ export default async function AdminLayout({ children }: { children: ReactNode })
         ["/admin/coupons", "Discounts"],
         ["/admin/settings", "Settings & concierge"],
         ["/admin/staff", "Staff & roles"],
+        ["/admin/hosting-health", "Hosting health"],
       ],
     });
   }
