@@ -103,8 +103,8 @@ async function main() {
     const userIds = {};
     for (const [email, name, role, phone] of people) {
       const res = await client.query(
-        `insert into users (email, full_name, role, phone, password_hash)
-         values ($1,$2,$3,$4,$5) on conflict (email) do update set full_name = excluded.full_name
+        `insert into users (email, full_name, role, phone, password_hash, email_verified_at)
+         values ($1,$2,$3,$4,$5, NOW()) on conflict (email) do update set full_name = excluded.full_name
          returning id`,
         [email, name, role, phone, hash("ossz2026")],
       );

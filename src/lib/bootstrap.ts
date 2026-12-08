@@ -133,6 +133,34 @@ export async function bootstrap(): Promise<void> {
         ALTER TABLE public.orders
           ADD COLUMN IF NOT EXISTS shipping_discount integer NOT NULL DEFAULT 0,
           ADD COLUMN IF NOT EXISTS applied_promotions jsonb NOT NULL DEFAULT '[]'::jsonb;
+        ALTER TABLE public.users ALTER COLUMN password_hash DROP NOT NULL;
+        ALTER TABLE public.users ADD COLUMN IF NOT EXISTS email_verified_at timestamp with time zone;
+        ALTER TABLE public.users ADD COLUMN IF NOT EXISTS phone_verified_at timestamp with time zone;
+        ALTER TABLE public.users ADD COLUMN IF NOT EXISTS google_id text;
+        ALTER TABLE public.users ADD COLUMN IF NOT EXISTS registration_method text NOT NULL DEFAULT 'email';
+        ALTER TABLE public.users ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true;
+        CREATE UNIQUE INDEX IF NOT EXISTS users_google_id_key ON public.users (google_id) WHERE google_id IS NOT NULL;
+        DO $$
+        BEGIN
+          IF NOT EXISTS (SELECT 1 FROM public.settings WHERE key = 'auth_backfill_v1') THEN
+            UPDATE public.users SET email_verified_at = created_at WHERE email_verified_at IS NULL AND password_hash IS NOT NULL;
+            INSERT INTO public.settings (key, value) VALUES ('auth_backfill_v1', '1') ON CONFLICT DO NOTHING;
+          END IF;
+        END $$;
+        CREATE TABLE IF NOT EXISTS public.verification_otps (
+          id serial PRIMARY KEY,
+          purpose text NOT NULL DEFAULT 'register',
+          channel text NOT NULL,
+          target text NOT NULL,
+          code_hash text NOT NULL,
+          attempts integer NOT NULL DEFAULT 0,
+          max_attempts integer NOT NULL DEFAULT 5,
+          expires_at timestamp with time zone NOT NULL,
+          consumed_at timestamp with time zone,
+          created_at timestamp with time zone NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS otps_target_idx ON public.verification_otps (channel, target, purpose);
+        CREATE INDEX IF NOT EXISTS otps_expires_idx ON public.verification_otps (expires_at);
         ALTER TABLE public.coupons
           ADD COLUMN IF NOT EXISTS name text NOT NULL DEFAULT '',
           ADD COLUMN IF NOT EXISTS discount_mode text NOT NULL DEFAULT 'percentage',

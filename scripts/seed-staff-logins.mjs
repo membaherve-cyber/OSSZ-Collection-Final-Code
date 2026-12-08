@@ -26,13 +26,14 @@ async function main() {
     await c.query("begin");
     for (const a of ACCOUNTS) {
       await c.query(
-        `insert into users (email, username, full_name, role, password_hash)
-         values ($1,$2,$3,$4,$5)
+        `insert into users (email, username, full_name, role, password_hash, email_verified_at)
+         values ($1,$2,$3,$4,$5, NOW())
          on conflict (email) do update
            set username = excluded.username,
                full_name = excluded.full_name,
                role = excluded.role,
-               password_hash = excluded.password_hash`,
+               password_hash = excluded.password_hash,
+            email_verified_at = excluded.email_verified_at`,
         [a.email, a.username, a.name, a.role, hash(a.password)],
       );
       console.log(`  ${a.username} / ${a.password}  ->  ${a.role}`);

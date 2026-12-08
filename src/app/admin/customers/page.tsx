@@ -4,6 +4,8 @@ import { orders, users } from "@/db/schema";
 import { formatDate, formatXAF } from "@/lib/utils";
 
 import { guardPage } from "@/lib/guard";
+import { AddCustomerForm, CustomerActions } from "@/components/admin/customer-actions";
+import { BadgeCheck, ShieldCheck, MessageCircle, Mail, UserCog, Users } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 
@@ -43,20 +45,53 @@ export default async function CustomersPage() {
         <table className="w-full min-w-[620px] text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs uppercase text-muted">
-              <th className="py-3">Name</th><th>Email</th><th>Phone</th><th>Orders</th><th>Lifetime value</th><th>Joined</th>
+              <th className="py-3">Name</th><th>Email</th><th>Phone</th><th>Joined via</th><th>Verified</th><th>Orders</th><th>Lifetime value</th><th>Joined</th><th>Active</th><th></th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => (
-              <tr key={row.user.id} className="border-b border-line/60">
-                <td className="py-2">{row.user.fullName || "—"}</td>
-                <td>{row.user.email}</td>
-                <td>{row.user.phone ?? "—"}</td>
-                <td>{Number(row.orderCount)}</td>
-                <td>{formatXAF(Number(row.spend))}</td>
-                <td className="text-xs text-muted">{formatDate(row.user.createdAt)}</td>
-              </tr>
-            ))}
+            {rows.map((row) => {
+              const method = row.user.registrationMethod ?? "email";
+              const methodBadge = {
+                email: { label: "Email OTP", icon: Mail },
+                whatsapp: { label: "WhatsApp OTP", icon: MessageCircle },
+                google: { label: "Google", icon: Users },
+                manual: { label: "Staff", icon: UserCog },
+                guest_checkout: { label: "Guest checkout", icon: Users },
+              }[method] ?? { label: method, icon: Users };
+              const MethodIcon = methodBadge.icon;
+              const emailOk = Boolean(row.user.emailVerifiedAt);
+              const phoneOk = Boolean(row.user.phoneVerifiedAt);
+              return (
+                <tr key={row.user.id} className="border-b border-line/60">
+                  <td className="py-2 font-medium">{row.user.fullName || "—"}</td>
+                  <td>{row.user.email}</td>
+                  <td>{row.user.phone ?? "—"}</td>
+                  <td>
+                    <span className="inline-flex items-center gap-1.5 rounded-sm border border-line px-2 py-0.5 text-[11px] text-ink-soft">
+                      <MethodIcon size={12} strokeWidth={1.75} />
+                      {methodBadge.label}
+                    </span>
+                  </td>
+                  <td>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span title={emailOk ? "Email verified" : "Email not verified"} className={emailOk ? "text-emerald-700" : "text-amber-700"}>
+                        <BadgeCheck size={14} strokeWidth={1.75} />
+                      </span>
+                      <span title={phoneOk ? "Phone verified" : "Phone not verified"} className={phoneOk ? "text-emerald-700" : "text-muted"}>
+                        <ShieldCheck size={14} strokeWidth={1.75} />
+                      </span>
+                    </span>
+                  </td>
+                  <td>{Number(row.orderCount)}</td>
+                  <td>{formatXAF(Number(row.spend))}</td>
+                  <td className="text-xs text-muted">{formatDate(row.user.createdAt)}</td>
+                  <td>{row.user.isActive ? <span className="text-emerald-700 text-xs">Active</span> : <span className="text-red-700 text-xs">Deactivated</span>}</td>
+                  <td>
+                    <CustomerActions userId={row.user.id} isActive={row.user.isActive} role={row.user.role} />
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -80,6 +115,7 @@ export default async function CustomersPage() {
           </tbody>
         </table>
       </div>
+      <AddCustomerForm />
     </div>
   );
 }

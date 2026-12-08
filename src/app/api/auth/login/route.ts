@@ -12,6 +12,7 @@ import {
   mergeGuestCart,
   resolvePostAuthTarget,
 } from "@/lib/auth-helpers";
+import { linkGuestDataToCustomer } from "@/lib/guest-conversion";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -58,14 +59,47 @@ export async function POST(request: Request) {
     }
 
     const user = await findUserByIdentifier(identifier);
-    if (!user || !verifyPassword(password, user.passwordHash)) {
+    const passwordOk = user?.passwordHash ? verifyPassword(password, user.passwordHash) : false;
+    if (!user || !passwordOk) {
       return NextResponse.json(
         { ok: false, message: "Those details did not match our records." },
         { status: 401, headers: { "Cache-Control": "no-store" } },
       );
     }
 
+    // Block unverified password accounts (created via email/WhatsApp OTP but never verified)
+    const channel = user.registrationMethod === "whatsapp" ? "whatsapp" : user.registrationMethod === "email" ? "email" : null;
+    const unverified =
+      channel &&
+      ((channel === "email" && !user.emailVerifiedAt) || (channel === "whatsapp" && !user.phoneVerifiedAt));
+    if (unverified) {
+      const target = channel === "email" ? (user.email.endsWith("@whatsapp.ossz") ? "" : user.email) : (user.phone ?? "");
+      return NextResponse.json(
+        {
+          ok: false,
+          message: "Please verify your account first. Enter the code we sent you.",
+          needsVerification: true,
+          channel,
+          target,
+          next,
+        },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    if (!user.isActive) {
+      return NextResponse.json(
+        { ok: false, message: "This account has been deactivated. Contact OSSZ Collections if you need help." },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
     await mergeGuestCart(user.id);
+    await linkGuestDataToCustomer({
+      userId: user.id,
+      verifiedEmail: user.email,
+      verifiedPhoneDigits: user.phone,
+    });
 
     const role = user.role as Role;
     const redirectTo = resolvePostAuthTarget(next, role);

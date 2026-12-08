@@ -43,11 +43,42 @@ export const users = pgTable("users", {
   username: text("username").unique(),
   phone: text("phone"),
   fullName: text("full_name").notNull().default(""),
-  passwordHash: text("password_hash").notNull(),
+  /** Nullable for Google-only accounts (no password set). */
+  passwordHash: text("password_hash"),
   // customer | uploader | staff | admin
   role: text("role").notNull().default("customer"),
+  emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
+  phoneVerifiedAt: timestamp("phone_verified_at", { withTimezone: true }),
+  googleId: text("google_id").unique(),
+  // email | whatsapp | google | manual | guest_checkout
+  registrationMethod: text("registration_method").notNull().default("email"),
+  isActive: boolean("is_active").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * One-time passcodes for registration and contact-method changes.
+ * Codes are stored ONLY as HMAC-SHA256 hashes — never in plaintext.
+ */
+export const verificationOtps = pgTable(
+  "verification_otps",
+  {
+    id: serial("id").primaryKey(),
+    purpose: text("purpose").notNull().default("register"), // register | email_change | phone_change
+    channel: text("channel").notNull(), // email | whatsapp
+    target: text("target").notNull(), // normalised email or phone (digits + country code)
+    codeHash: text("code_hash").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(5),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("otps_target_idx").on(table.channel, table.target, table.purpose),
+    index("otps_expires_idx").on(table.expiresAt),
+  ],
+);
 
 export const addresses = pgTable("addresses", {
   id: serial("id").primaryKey(),

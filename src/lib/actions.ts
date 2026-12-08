@@ -38,6 +38,7 @@ import {
   mergeGuestCart,
   resolvePostAuthTarget,
 } from "@/lib/auth-helpers";
+import { linkGuestDataToCustomer } from "@/lib/guest-conversion";
 import {
   getCart,
   getCoupon,
@@ -500,10 +501,28 @@ export async function loginAction(_prev: ActionState, formData: FormData): Promi
   const password = String(formData.get("password") ?? "");
   const next = String(formData.get("next") ?? "");
   const user = await findUserByIdentifier(identifier);
-  if (!user || !verifyPassword(password, user.passwordHash)) {
+  const passwordOk = user?.passwordHash ? verifyPassword(password, user.passwordHash) : false;
+  if (!user || !passwordOk) {
     return { ok: false, message: "Those details did not match our records." };
   }
+  const channel = user.registrationMethod === "whatsapp" ? "whatsapp" : user.registrationMethod === "email" ? "email" : null;
+  const unverified =
+    channel &&
+    ((channel === "email" && !user.emailVerifiedAt) || (channel === "whatsapp" && !user.phoneVerifiedAt));
+  if (unverified) {
+    const target = channel === "email" ? (user.email.endsWith("@whatsapp.ossz") ? "" : user.email) : (user.phone ?? "");
+    const qs = new URLSearchParams({ channel, target, next: next || "/account" });
+    redirect(`/verify-otp?${qs.toString()}`);
+  }
+  if (!user.isActive) {
+    return { ok: false, message: "This account has been deactivated. Contact OSSZ Collections if you need help." };
+  }
   await mergeGuestCart(user.id);
+  await linkGuestDataToCustomer({
+    userId: user.id,
+    verifiedEmail: user.email,
+    verifiedPhoneDigits: user.phone,
+  });
   await createSession(user.id);
   redirect(resolvePostAuthTarget(next, user.role as Role));
 }
@@ -980,7 +999,8 @@ export async function inlineLoginAction(
     return { ok: false, message: "Please enter your email and password." };
   }
   const user = await findUserByIdentifier(identifier);
-  if (!user || !verifyPassword(password, user.passwordHash)) {
+  const passwordOk = user?.passwordHash ? verifyPassword(password, user.passwordHash) : false;
+  if (!user || !passwordOk) {
     return { ok: false, message: "Those details did not match our records." };
   }
   await mergeGuestCart(user.id);

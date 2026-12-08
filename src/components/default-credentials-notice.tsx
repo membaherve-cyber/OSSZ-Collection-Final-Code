@@ -13,7 +13,7 @@ const DEFAULTS = ["admin", "manager", "staff"];
 export async function DefaultCredentialsNotice() {
   const rows = await db.select().from(users).where(inArray(users.username, DEFAULTS));
   const weak = rows
-    .filter((u) => u.username && verifyPassword(u.username, u.passwordHash))
+    .filter((u) => u.username && u.passwordHash && verifyPassword(u.username, u.passwordHash))
     .map((u) => u.username);
 
   if (weak.length === 0) return null;

@@ -24,6 +24,14 @@ export default async function AccountOverview() {
   return (
     <div>
       <h1 className="display text-3xl">Good to see you, {(user.fullName || user.email).split(" ")[0]}</h1>
+      <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
+        {user.email.endsWith("@whatsapp.ossz") ? (
+          <span className="rounded-sm border border-emerald-600/40 bg-emerald-50 px-2 py-1 text-emerald-800">WhatsApp-only account · link an email in profile</span>
+        ) : (
+          <span className="rounded-sm border border-line px-2 py-1 text-ink-soft">{user.email}</span>
+        )}
+        <Link href="/account/profile" className="text-accent link-underline">Verify contact details →</Link>
+      </div>
       <div className="mt-8 grid gap-4 sm:grid-cols-3">
         <Stat label="Recent orders" value={String(recent.length)} hint={spend ? `${formatXAF(spend)} recently` : undefined} />
         <Stat label="Saved addresses" value={String(addressRows.length)} />

@@ -837,3 +837,35 @@ CREATE TABLE IF NOT EXISTS public.coupon_promotional_media (
 );
 CREATE INDEX IF NOT EXISTS coupon_promo_media_coupon_idx ON public.coupon_promotional_media USING btree (coupon_id, sort_order);
 CREATE INDEX IF NOT EXISTS coupon_promo_media_active_idx ON public.coupon_promotional_media USING btree (is_active, priority);
+
+-- Customer authentication & OTP verification (email/WhatsApp/Google)
+CREATE TABLE IF NOT EXISTS public.verification_otps (
+  id serial PRIMARY KEY,
+  purpose text DEFAULT 'register'::text NOT NULL,
+  channel text NOT NULL,
+  target text NOT NULL,
+  code_hash text NOT NULL,
+  attempts integer DEFAULT 0 NOT NULL,
+  max_attempts integer DEFAULT 5 NOT NULL,
+  expires_at timestamp with time zone NOT NULL,
+  consumed_at timestamp with time zone,
+  created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+CREATE INDEX IF NOT EXISTS otps_target_idx ON public.verification_otps USING btree (channel, target, purpose);
+CREATE INDEX IF NOT EXISTS otps_expires_idx ON public.verification_otps USING btree (expires_at);
+ALTER TABLE public.users ALTER COLUMN password_hash DROP NOT NULL;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS email_verified_at timestamp with time zone;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS phone_verified_at timestamp with time zone;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS google_id text;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS registration_method text DEFAULT 'email'::text NOT NULL;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS is_active boolean DEFAULT true NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS users_google_id_key ON public.users USING btree (google_id) WHERE google_id IS NOT NULL;
+-- One-time backfill: legacy password accounts become email-verified.
+-- Guarded by a settings flag so re-runs never re-verify genuinely-pending signups.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.settings WHERE key = 'auth_backfill_v1') THEN
+    UPDATE public.users SET email_verified_at = created_at WHERE email_verified_at IS NULL AND password_hash IS NOT NULL;
+    INSERT INTO public.settings (key, value) VALUES ('auth_backfill_v1', '1') ON CONFLICT DO NOTHING;
+  END IF;
+END $$;
