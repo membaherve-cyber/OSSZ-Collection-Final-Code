@@ -1,6 +1,6 @@
 # OSSZ Independent AI Engine — Database Schema Reference
 
-- **Active Engine Database:** `ossz_ai_engine` (PostgreSQL 15+, defined in `database/schema.postgres.sql`)
+- **Active Engine Database:** `ossz_ai_engine` (PostgreSQL 9.5+; the FTS vector is trigger-maintained, so PostgreSQL < 12 works, defined in `database/schema.postgres.sql`)
 - **Portable Reference DDL:** `database/schema.mysql.sql` (MySQL 8.0+ / MariaDB 10.6+)
 - **Isolation Policy:** Strictly separate from OSSZ storefront database `app_db`. Enforced at startup in `src/config/env.mjs`.
 

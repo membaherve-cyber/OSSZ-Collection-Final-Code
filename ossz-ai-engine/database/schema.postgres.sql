@@ -343,15 +343,29 @@ CREATE TABLE IF NOT EXISTS ai_knowledge_entries (
     is_active       BOOLEAN NOT NULL DEFAULT TRUE,
     effective_from  TIMESTAMPTZ,
     effective_until TIMESTAMPTZ,
-    search_vector   tsvector GENERATED ALWAYS AS (
-        setweight(to_tsvector('simple', coalesce(title, '')), 'A') ||
-        setweight(to_tsvector('simple', coalesce(tags, '')), 'A') ||
-        setweight(to_tsvector('simple', coalesce(summary, '')), 'B') ||
-        setweight(to_tsvector('simple', coalesce(content, '')), 'C')
-    ) STORED,
+    search_vector   tsvector,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+-- Trigger-maintained full-text vector (works on PostgreSQL < 12, where
+-- GENERATED ... STORED columns do not exist).
+CREATE OR REPLACE FUNCTION ai_kb_entries_search_vector_update()
+RETURNS trigger AS $$
+BEGIN
+    NEW.search_vector :=
+        setweight(to_tsvector('simple', coalesce(NEW.title, '')), 'A') ||
+        setweight(to_tsvector('simple', coalesce(NEW.tags, '')), 'A') ||
+        setweight(to_tsvector('simple', coalesce(NEW.summary, '')), 'B') ||
+        setweight(to_tsvector('simple', coalesce(NEW.content, '')), 'C');
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_ai_kb_entries_search_vector ON ai_knowledge_entries;
+CREATE TRIGGER trg_ai_kb_entries_search_vector
+    BEFORE INSERT OR UPDATE ON ai_knowledge_entries
+    FOR EACH ROW EXECUTE FUNCTION ai_kb_entries_search_vector_update();
+
 CREATE INDEX IF NOT EXISTS idx_ai_kb_entries_fts ON ai_knowledge_entries USING GIN (search_vector);
 CREATE INDEX IF NOT EXISTS idx_ai_kb_entries_filter ON ai_knowledge_entries(client_app_id, category_slug, locale, is_active);
 
