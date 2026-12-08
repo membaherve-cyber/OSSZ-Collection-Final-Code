@@ -16,7 +16,8 @@
     "worker:once": "node src/jobs/worker.mjs --once",
     "worker": "node src/jobs/worker.mjs",
     "test": "node tests/run-phase6-suite.mjs",
-    "check": "node -e \"import('node:fs').then(async fs=>{const path=await import('node:path');const {execFileSync}=await import('node:child_process');const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.name==='node_modules'?[]:e.isDirectory()?walk(path.join(d,e.name)):e.name.endsWith('.mjs')?[path.join(d,e.name)]:[]);const files=walk('.');for(const f of files)execFileSync(process.execPath,['--check',f]);console.log('Syntax OK:',files.length,'modules');})\""
+    "check": "node -e \"import('node:fs').then(async fs=>{const path=await import('node:path');const {execFileSync}=await import('node:child_process');const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.name==='node_modules'?[]:e.isDirectory()?walk(path.join(d,e.name)):e.name.endsWith('.mjs')?[path.join(d,e.name)]:[]);const files=walk('.');for(const f of files)execFileSync(process.execPath,['--check',f]);console.log('Syntax OK:',files.length,'modules');})\"",
+    "admin:reset": "node scripts/reset-admin.mjs"
   },
   "dependencies": {
     "dotenv": "17.3.1",
