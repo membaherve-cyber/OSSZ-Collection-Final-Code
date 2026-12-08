@@ -23,10 +23,10 @@ export const DEFAULT_HERO_SLIDES: readonly HeroPhoto[] = [
     altFr: "Ensemble agbada adire indigo OSSZ Collections avec bâton sculpté",
   },
   {
-    id: "hero-sky-blue-suit",
-    src: "/hero/optimized/ossz-sky-blue-suit-2.webp",
-    alt: "OSSZ Collections bespoke sky-blue tailored suit in atelier",
-    altFr: "Costume sur-mesure bleu ciel OSSZ Collections dans l'atelier",
+    id: "hero-mauve-set",
+    src: "/hero/optimized/mauve-signature-set-1.webp",
+    alt: "OSSZ Collections mauve signature two-piece with gold watch",
+    altFr: "Ensemble deux pièces mauve signature OSSZ Collections avec montre dorée",
   },
   {
     id: "hero-slate-suit",
@@ -35,10 +35,10 @@ export const DEFAULT_HERO_SLIDES: readonly HeroPhoto[] = [
     altFr: "Costume croisé gris ardoise à boutons dorés OSSZ Collections",
   },
   {
-    id: "hero-ivory-vest",
-    src: "/hero/optimized/slideshow-4.webp",
-    alt: "OSSZ Collections ivory sleeveless embroidered vest and tailored trouser set",
-    altFr: "Ensemble gilet sans manches brodé ivoire et pantalon OSSZ Collections",
+    id: "hero-sky-blue-suit",
+    src: "/hero/optimized/ossz-sky-blue-suit-2.webp",
+    alt: "OSSZ Collections bespoke sky-blue tailored suit in atelier",
+    altFr: "Costume sur-mesure bleu ciel OSSZ Collections dans l'atelier",
   },
 ] as const;
 
