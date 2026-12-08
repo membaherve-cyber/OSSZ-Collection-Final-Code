@@ -364,7 +364,7 @@ $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS trg_ai_kb_entries_search_vector ON ai_knowledge_entries;
 CREATE TRIGGER trg_ai_kb_entries_search_vector
     BEFORE INSERT OR UPDATE ON ai_knowledge_entries
-    FOR EACH ROW EXECUTE FUNCTION ai_kb_entries_search_vector_update();
+    FOR EACH ROW EXECUTE PROCEDURE ai_kb_entries_search_vector_update();
 
 CREATE INDEX IF NOT EXISTS idx_ai_kb_entries_fts ON ai_knowledge_entries USING GIN (search_vector);
 CREATE INDEX IF NOT EXISTS idx_ai_kb_entries_filter ON ai_knowledge_entries(client_app_id, category_slug, locale, is_active);
