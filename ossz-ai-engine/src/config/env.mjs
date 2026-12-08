@@ -74,7 +74,9 @@ export function loadConfig() {
     nodeEnv,
     isProd: nodeEnv === "production",
     host: process.env.AI_ENGINE_HOST || "127.0.0.1",
-    port: parseIntEnv("AI_ENGINE_PORT", 4100, 1, 65535),
+    // Standard PORT (set by cPanel "Setup Node.js App" / Passenger / PaaS hosts)
+    // wins when present; otherwise the engine's own setting, else 4100.
+    port: parseIntEnv("PORT", parseIntEnv("AI_ENGINE_PORT", 4100, 1, 65535), 1, 65535),
     publicUrl: (process.env.AI_ENGINE_PUBLIC_URL || "http://127.0.0.1:4100").replace(/\/+$/, ""),
     databaseUrl: dbUrl,
     databaseSsl: (process.env.AI_DATABASE_SSL || "auto").toLowerCase(),
